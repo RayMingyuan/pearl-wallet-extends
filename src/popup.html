@@ -194,6 +194,7 @@
             <span data-i18n="home.send">Send</span>
           </button>
         </div>
+        <button type="button" class="btn text home-batch" id="goBatch" data-i18n="home.batch">Batch pay</button>
         <p class="limit" id="sendLimit" hidden></p>
         <div class="home-activity-head">
           <h3 data-i18n="home.recentActivity">Recent activity</h3>
@@ -229,7 +230,12 @@
       <section class="screen send-flow" id="screen-send" hidden>
         <div class="head"><button type="button" class="icon" data-back="screen-home" data-i18n-aria-label="action.back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><h2 data-i18n="send.title">Send</h2></div>
         <div class="steps" data-i18n-aria-label="send.progress12" aria-label="Send progress 1/2"><span class="on"></span><span></span></div>
+        <div class="send-mode" role="tablist" data-i18n-aria-label="send.mode.aria" aria-label="Send mode">
+          <button type="button" id="sendModeSingle" role="tab" aria-selected="true" data-i18n="send.mode.single">One</button>
+          <button type="button" id="sendModeBatch" role="tab" aria-selected="false" data-i18n="send.mode.batch">Batch</button>
+        </div>
         <div class="send-body">
+          <div id="sendSingle">
           <div class="send-block">
             <label for="sendTo" data-i18n="send.toLabel">Recipient address</label>
             <div class="field-row send-to-row">
@@ -255,6 +261,54 @@
               <button type="button" class="btn ghost tiny amt-pct" data-pct="100" id="maxBtn" data-i18n="action.all">All</button>
             </div>
             <p class="hint bad" role="alert" id="amtError"></p>
+          </div>
+          </div>
+
+          <div id="sendBatch" hidden>
+            <button type="button" class="batch-resume" id="batchResume" hidden data-i18n="batch.resume">Export the last batch</button>
+            <div class="batch-card" id="batchCard">
+              <div class="batch-card-head">
+                <label for="batchList" data-i18n="batch.listLabel">Recipient list</label>
+                <button type="button" class="btn text tiny" id="batchImport" data-i18n="batch.import">Import file</button>
+                <input id="batchFile" type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" hidden>
+              </div>
+              <textarea id="batchList" class="batch-list" rows="4" spellcheck="false" autocomplete="off" data-i18n-placeholder="batch.placeholder" placeholder="address, amount, label" aria-describedby="batchDropHint batchModeHint"></textarea>
+              <p class="batch-drop-hint" id="batchDropHint" data-i18n="batch.dropHint">Paste a list, or drop a CSV here.</p>
+              <p class="batch-mode-hint" id="batchModeHint" hidden data-i18n="batch.modeHint.regular">Each line has its own amount. Lines with no amount are skipped.</p>
+            </div>
+            <div class="batch-mode" id="batchAmountMode">
+              <div class="batch-modes" role="tablist" data-i18n-aria-label="batch.mode.aria" aria-label="How amounts are set">
+                <button type="button" id="batchModeRegular" role="tab" aria-selected="true" data-i18n="batch.mode.regular">Per line</button>
+                <button type="button" id="batchModeFixed" role="tab" aria-selected="false" data-i18n="batch.mode.fixed">Fixed</button>
+                <button type="button" id="batchModeSplit" role="tab" aria-selected="false" data-i18n="batch.mode.split">Split</button>
+              </div>
+              <div class="batch-amount" id="batchFixedField" hidden>
+                <input id="batchEach" inputmode="decimal" autocomplete="off" data-i18n-aria-label="batch.eachLabel" aria-label="Amount per address" data-i18n-placeholder="batch.eachPlaceholder" placeholder="1">
+                <span>PEARL</span>
+              </div>
+              <div class="batch-amount" id="batchSplitField" hidden>
+                <input id="batchSplit" inputmode="decimal" autocomplete="off" data-i18n-aria-label="batch.splitLabel" aria-label="Total to split" data-i18n-placeholder="batch.splitPlaceholder" placeholder="Total">
+                <span>PEARL</span>
+              </div>
+            </div>
+            <div class="batch-stats" id="batchSummary" hidden aria-live="polite"></div>
+            <div class="batch-issues-wrap" id="batchIssuesWrap" hidden>
+              <p class="k" id="batchIssuesTitle"></p>
+              <ul class="batch-issues" id="batchIssues"></ul>
+            </div>
+            <div class="batch-callout" id="batchDupeCallout" hidden>
+              <span id="batchDupeText"></span>
+              <button type="button" class="btn ghost tiny" id="batchMergeNow" data-i18n="batch.mergeNow">Merge</button>
+            </div>
+            <details class="advanced batch-more" id="batchMore">
+              <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg><span data-i18n="batch.more">Format</span></summary>
+              <p class="hint" id="batchFormat" data-i18n="batch.hint">Comma, semicolon, or tab. A header row and # comments are fine. Save spreadsheets as CSV UTF-8.</p>
+              <label class="check-row" for="batchMerge">
+                <input id="batchMerge" type="checkbox">
+                <span data-i18n="batch.merge">Merge duplicate addresses</span>
+              </label>
+              <button type="button" class="btn text tiny" id="batchTemplate" data-i18n="batch.template">Copy template</button>
+            </details>
           </div>
 
           <div class="send-block send-block-fee">
@@ -295,7 +349,7 @@
             <div class="sum"><span data-i18n="confirm.fee">Network fee</span><b id="confirmFee"></b></div>
             <div class="sum total"><span data-i18n="confirm.total">Total debit</span><b id="confirmTotal"></b></div>
             <details class="confirm-more">
-              <summary data-i18n="confirm.changeDetails">Change details (usually ignorable)</summary>
+              <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg><span data-i18n="confirm.changeDetails">Change details (usually ignorable)</span></summary>
               <p class="k" data-i18n="confirm.changeAddress">Change address</p>
               <div class="segs" id="confirmChange"></div>
               <div class="sum"><span data-i18n="confirm.changeAmount">Change</span><b id="confirmChangeAmt"></b></div>
@@ -304,6 +358,43 @@
         </div>
         <div class="send-foot">
           <button type="button" class="btn primary" id="confirmSend" data-i18n="confirm.signSend">Sign and send</button>
+        </div>
+      </section>
+
+      <section class="screen send-flow" id="screen-batch-review" hidden>
+        <div class="head"><button type="button" class="icon" data-back="screen-send" data-i18n-aria-label="action.back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><h2 data-i18n="batch.reviewTitle">Review batch</h2></div>
+        <div class="steps" data-i18n-aria-label="send.progress22" aria-label="Send progress 2/2"><span class="on"></span><span class="on"></span></div>
+        <div class="send-body">
+          <div id="batchReviewSummary"></div>
+          <div class="batch-scroll" id="batchReviewList"></div>
+          <label class="check-row" id="batchLargeRow" for="batchLargeAck" hidden>
+            <input id="batchLargeAck" type="checkbox">
+            <span data-i18n="batch.ackLarge">I checked the unusually large amounts</span>
+          </label>
+          <label class="check-row" id="batchReplayRow" for="batchReplayAck" hidden>
+            <input id="batchReplayAck" type="checkbox">
+            <span id="batchReplayText" data-i18n="batch.ackReplay">Pay these again anyway</span>
+          </label>
+        </div>
+        <div class="send-foot">
+          <button type="button" class="btn primary" id="batchReviewSend" data-i18n="confirm.signSend">Sign and send</button>
+        </div>
+      </section>
+
+      <section class="screen send-flow" id="screen-batch-result" hidden>
+        <div class="head"><button type="button" class="icon" data-back="screen-home" data-i18n-aria-label="action.back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><h2 data-i18n="batch.resultTitle">Batch result</h2></div>
+        <div class="send-body">
+          <p class="batch-summary" id="batchResultSummary" aria-live="polite"></p>
+          <p class="hint warn" id="batchUnknownHint" hidden data-i18n="batch.unknownHint">A transaction was submitted but the result is unclear. Look it up before paying those lines again.</p>
+          <div class="batch-scroll" id="batchResultList"></div>
+        </div>
+        <div class="send-foot batch-foot">
+          <button type="button" class="btn primary" id="batchExport" data-i18n="batch.export">Export CSV</button>
+          <div class="batch-foot-row">
+            <button type="button" class="btn ghost tiny" id="batchCopyUnpaid" data-i18n="batch.copyUnpaid">Copy unpaid lines</button>
+            <button type="button" class="btn ghost tiny" id="batchPayUnpaid" data-i18n="batch.payUnpaid">Pay unpaid lines</button>
+          </div>
+          <button type="button" class="btn text" id="batchResultHome" data-i18n="status.backHome">Back to home</button>
         </div>
       </section>
 

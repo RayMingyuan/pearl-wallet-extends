@@ -36,6 +36,8 @@ async function askPopupDraft(op, draft) {
 }
 
 const BOOK_KEY = "prlAccountBook";
+const BATCH_RUN_KEY = "prlBatchRun";
+const BATCH_PAID_KEY = "prlBatchPaid";
 const IDLE_KEY = "prlIdleMin";
 const HOME_SNAPSHOT_KEY = "prlHomeSnapshot";
 
@@ -89,6 +91,18 @@ try {
       const next = normalizeLocale(locale);
       await invokeStore(chromeStorage, "set", [{ [LOCALE_KEY]: next }], 4000);
       return next;
+    },
+    async getBatchRun() {
+      return (await invokeStore(chromeStorage, "get", [BATCH_RUN_KEY], 4000))[BATCH_RUN_KEY] ?? null;
+    },
+    async setBatchRun(run) {
+      await invokeStore(chromeStorage, "set", [{ [BATCH_RUN_KEY]: run }], 4000);
+    },
+    async getBatchPaid() {
+      return (await invokeStore(chromeStorage, "get", [BATCH_PAID_KEY], 4000))[BATCH_PAID_KEY] ?? [];
+    },
+    async setBatchPaid(list) {
+      await invokeStore(chromeStorage, "set", [{ [BATCH_PAID_KEY]: list }], 4000);
     },
     async getHomeSnapshots() {
       const session = globalThis.chrome?.storage?.session;

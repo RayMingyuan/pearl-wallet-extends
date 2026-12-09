@@ -1,4 +1,5 @@
 import { err } from "./i18n.js";
+import { formatGrains } from "./amount.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { validatePearlAddress } from "./address.js";
@@ -8,6 +9,7 @@ import { assertPsbtMatches, encodePsbt } from "./psbt.js";
 export const MAX_GRAIN = 2_100_000_000_000_000_000n;
 export const DUST_GRAIN = 333n;
 export const MAX_INPUTS = 100;
+export const MAX_BATCH_RECIPIENTS = 500;
 export const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 export function fromHex(value) {
   if (typeof value !== "string" || value.length > 800000 || !/^(?:[0-9a-fA-F]{2})+$/.test(value)) throw err("err.tx.hexInvalid");
@@ -270,8 +272,90 @@ export function finalizeTransaction(draft, signatures) {
   return Object.freeze({ rawHex: hex(raw), txid: txid(stripped), vsize, fee: draft.fee });
 }
 
+export function buildBatchDraft({
+  utxos, sourceAddress, sourcePath, changeAddress, changeIndex,
+  recipients, feeRate, maxFee, network = "Pearl mainnet",
+}) {
+  getNetwork(network);
+  if (!Array.isArray(recipients) || recipients.length < 1) throw err("err.tx.batchEmpty");
+  if (recipients.length > MAX_BATCH_RECIPIENTS) throw err("err.tx.batchTooMany");
+  if (!Number.isInteger(feeRate) || feeRate < 1 || feeRate > 10000) throw err("err.tx.feeRateRange");
+  const cap = parsePrlAmount(maxFee);
+  if (cap === 0n) throw err("err.tx.feeCapZero");
+  const changeScript = taprootScript(changeAddress, network);
+  const originPath = path(sourcePath);
+  const changePath = path({ branch: 1, index: changeIndex, account: originPath.account });
+  const normalized = recipients.map((row) => {
+    if (!row || typeof row.address !== "string" || typeof row.amount !== "string") throw err("err.tx.batchRecipientInvalid");
+    const parsed = validatePearlAddress(row.address, network);
+    if (!parsed.ok || parsed.witnessVersion !== 1) throw err("err.tx.taprootOnly");
+    const payment = parsePrlAmount(row.amount);
+    if (payment < DUST_GRAIN) throw err("err.tx.belowDust");
+    const script = `5120${hex(parsed.program)}`;
+    if (script === changeScript) throw err("err.tx.destSameAsChange");
+    return { address: parsed.address, amount: formatGrains(payment), script, payment };
+  });
+  let payment = 0n;
+  for (const row of normalized) {
+    payment += row.payment;
+    if (payment > MAX_GRAIN) throw err("err.tx.amountTooLarge");
+  }
+  const verified = verifyUtxos(utxos, sourceAddress, network).map((utxo) => {
+    const inputPath = utxo.path || originPath;
+    const address = utxo.address || sourceAddress;
+    if (normalized.some((row) => row.script === utxo.script)) throw err("err.tx.selfPayment");
+    if (utxo.script === changeScript) throw err("err.tx.changeStillFunded");
+    return Object.freeze({ ...utxo, address, path: inputPath });
+  });
+  const available = verified.filter((utxo) => utxo.confirmations >= (utxo.coinbase ? 100 : 1))
+    .sort((a, b) => BigInt(a.value) === BigInt(b.value) ? `${a.txid}:${a.vout}`.localeCompare(`${b.txid}:${b.vout}`) : BigInt(a.value) > BigInt(b.value) ? -1 : 1);
+  if (!available.length) throw err("err.tx.noMatureUtxo");
+  const payCount = normalized.length;
+  const selected = []; let total = 0n; let change = 0n; let fee = 0n;
+  for (const input of available) {
+    selected.push(input); total += BigInt(input.value);
+    if (total > MAX_GRAIN) throw err("err.tx.inputTotalOverflow");
+    const withChangeFee = BigInt(estimateVsize(selected.length, payCount + 1)) * BigInt(feeRate);
+    if (total >= payment + withChangeFee + DUST_GRAIN) { change = total - payment - withChangeFee; fee = withChangeFee; break; }
+    const minimum = BigInt(estimateVsize(selected.length, payCount)) * BigInt(feeRate);
+    if (total >= payment + minimum) { fee = total - payment; break; }
+  }
+  if (payment < DUST_GRAIN || total < payment + fee || fee === 0n) throw err("err.tx.insufficientFunds");
+  if (fee > cap) throw err("err.tx.feeAboveCap");
+  const outputs = normalized.map((row) => ({ address: row.address, value: row.payment.toString(), script: row.script }));
+  if (change > 0n) outputs.push({ address: changeAddress, value: change.toString(), script: changeScript });
+  const vsize = estimateVsize(selected.length, outputs.length);
+  const primary = selected[0];
+  const draft = {
+    kind: "batch",
+    network,
+    sourceAddress: sourceAddress || primary.address,
+    sourcePath: primary.path,
+    changeAddress,
+    changeIndex: changePath.index,
+    changePath,
+    destination: normalized[0].address,
+    recipients: normalized.map((row) => ({ address: row.address, amount: row.amount })),
+    amount: formatGrains(payment),
+    feeRate,
+    maxFee,
+    utxos: verified,
+    inputs: selected,
+    outputs,
+    payment: payment.toString(),
+    change: change.toString(),
+    fee: fee.toString(),
+    total: total.toString(),
+    vsize,
+    unsignedHex: hex(serialize(selected, outputs)),
+    sourceScript: primary.script,
+  };
+  draft.psbt = encodePsbt(draft);
+  return freeze(draft);
+}
+
 export function validateDraft(draft) {
-  const rebuilt = buildDraft(draft);
+  const rebuilt = draft?.kind === "batch" ? buildBatchDraft(draft) : buildDraft(draft);
   if (JSON.stringify(rebuilt) !== JSON.stringify(draft)) throw err("err.tx.draftStale");
   return rebuilt;
 }

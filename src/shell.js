@@ -11,6 +11,7 @@ import {
 import { DONATION_ADDRESS } from "./donation.js";
 import { createSpendGuard } from "./spend-guard.js";
 import { buildDraft, parsePrlAmount } from "./transaction.js";
+import { mountBatchFlow } from "./batch-flow.js";
 import { MIN_PASSWORD_LENGTH, UNIFORM_PASSWORD_MIN_LENGTH, isShortUniformPassword } from "./password-policy.js";
 import {
   t, applyDom, getLocale, setLocale, normalizeLocale, DEFAULT_LOCALE,
@@ -171,6 +172,10 @@ export function mountShell(document, {
       paintAvailLine();
       syncSendCompose();
       resetSendActionLabels();
+      batchFlow?.paint();
+    }
+    if (state.screen === "screen-batch-review" || state.screen === "screen-batch-result") {
+      batchFlow?.paint();
     }
     try { if (storage.setLocale) await storage.setLocale(locale); } catch {}
   }
@@ -183,6 +188,7 @@ export function mountShell(document, {
   let homeBalancePending = false;
   // In-flight estimatefee. Review waits so a fast click cannot sign the cold preset.
   let feeWork = Promise.resolve();
+  let batchFlow = null;
   let captureDraft = false;
   let draftWrite = Promise.resolve();
   const DRAFT_FORGET = new Set([
@@ -193,6 +199,11 @@ export function mountShell(document, {
     "screen-structure",
   ]);
   let readGeneration = 0;
+  // Balance/price started while the lock screen is up. openHome reuses it instead of aborting it.
+  let homeEpoch = 0;
+  let homeWarm = null;
+  let priceTask = null;
+  let priceAbort = null;
   function beginReads() {
     readGeneration += 1;
     reads.abort();
@@ -207,6 +218,8 @@ export function mountShell(document, {
   function stopReads() {
     reads.abort();
     sendReads.abort();
+    priceAbort?.abort();
+    homeWarm?.controller.abort();
   }
   function readAddress(address) {
     return fetchAddress(address, { signal: reads.signal });
@@ -236,6 +249,9 @@ export function mountShell(document, {
     pearlUsd: null,
     priceStatus: "idle",
     sendMax: false,
+    sendMode: "single",
+    batchPlan: null,
+    batchResult: null,
     networkPrefs: initialNetworkPrefs ? normalizeNetworkPrefs(initialNetworkPrefs) : defaultNetworkPrefs(),
     netDraft: null,
     netCustomOpen: false,
@@ -743,13 +759,15 @@ export function mountShell(document, {
     }
     return merged;
   }
-  async function loadWalletSnapshot(item, { refresh = true, extraAddresses = [], persist = true } = {}) {
+  async function loadWalletSnapshot(item, { refresh = true, extraAddresses = [], persist = true, signal = null, epoch = null, commit = true } = {}) {
     // Capture the controller that started this call. beginReads() replaces `reads`, so a
     // later check of the global signal would miss the abort and commit a partial sum.
+    // A lock-screen warm-up passes its own signal and epoch so unlock does not cancel it.
     const generation = readGeneration;
-    const signal = reads.signal;
+    const activeSignal = signal || reads.signal;
     const stopIfStale = () => {
-      if (signal.aborted || generation !== readGeneration) {
+      const dropped = epoch == null ? generation !== readGeneration : epoch !== homeEpoch;
+      if (activeSignal.aborted || dropped) {
         throw new DOMException(t("error.queryAborted"), "AbortError");
       }
     };
@@ -767,9 +785,10 @@ export function mountShell(document, {
     const snaps = await Promise.all(scan.map(async (address) => {
       stopIfStale();
       try {
-        return { ok: true, address, snap: await fetchAddress(address, { signal }) };
+        return { ok: true, address, snap: await fetchAddress(address, { signal: activeSignal }) };
       } catch (error) {
-        if (error?.name === "AbortError" || signal.aborted || generation !== readGeneration) {
+        const dropped = epoch == null ? generation !== readGeneration : epoch !== homeEpoch;
+        if (error?.name === "AbortError" || activeSignal.aborted || dropped) {
           throw error?.name === "AbortError" ? error : new DOMException(t("error.queryAborted"), "AbortError");
         }
         return { ok: false, address, error };
@@ -807,9 +826,12 @@ export function mountShell(document, {
       await persistScanAddresses(item.id, scan);
       if (usedGrew) await flushUsedReceivePersists(item.id);
     }
-    state.balance = balance;
-    state.rows = rows;
-    state.activityError = activityError;
+    if (commit) {
+      stopIfStale();
+      state.balance = balance;
+      state.rows = rows;
+      state.activityError = activityError;
+    }
     return { balance, rows, activityError, receive, scanAddresses: scan, entries };
   }
   async function collectSendUtxos(item, { refresh = true } = {}) {
@@ -996,6 +1018,13 @@ export function mountShell(document, {
     }
   }
   function syncSendCompose() {
+    if (state.sendMode === "batch") {
+      const ok = batchFlow ? batchFlow.ready() : false;
+      q("toConfirm").disabled = !ok;
+      const sendDirect = q("sendDirect");
+      if (sendDirect) sendDirect.disabled = !ok;
+      return;
+    }
     const ok = addressReady() && amountReady();
     q("toConfirm").disabled = !ok;
     const sendDirect = q("sendDirect");
@@ -1060,6 +1089,7 @@ export function mountShell(document, {
     if (loading && !state.feeNote) {
       el.classList.add("is-loading");
       el.textContent = t("fee.querying");
+      if (state.sendMode === "batch") batchFlow?.paint();
       return;
     }
     el.classList.remove("is-loading");
@@ -1068,12 +1098,14 @@ export function mountShell(document, {
     else rate = state.rates[state.fee];
     if (rate == null) {
       el.textContent = "";
+      if (state.sendMode === "batch") batchFlow?.paint();
       return;
     }
     el.textContent = t("fee.selected", {
       rate: Number(rate),
       amount: formatGrains(BigInt(rate) * FEE_ESTIMATE_VB),
     });
+    if (state.sendMode === "batch") batchFlow?.paint();
   }
   function paintFeesLoading() {
     const fees = document.querySelector(".fees");
@@ -1365,12 +1397,16 @@ export function mountShell(document, {
       paintFiat();
       return state.pearlUsd;
     }
+    if (priceTask) return priceTask;
+    const controller = new AbortController();
+    priceAbort = controller;
     const seq = ++priceRefreshSeq;
     state.priceStatus = "loading";
     paintFiat();
+    priceTask = (async () => {
     try {
-      const spot = await fetchPearlUsdSpot({ signal: reads.signal });
-      if (seq !== priceRefreshSeq || reads.signal.aborted) return null;
+      const spot = await fetchPearlUsdSpot({ signal: controller.signal });
+      if (seq !== priceRefreshSeq || controller.signal.aborted) return null;
       state.pearlUsd = {
         amount: spot.amount,
         scaled: spot.scaled,
@@ -1382,7 +1418,7 @@ export function mountShell(document, {
       paintFiat();
       return state.pearlUsd;
     } catch (error) {
-      if (error?.name === "AbortError" || reads.signal.aborted || seq !== priceRefreshSeq) {
+      if (error?.name === "AbortError" || controller.signal.aborted || seq !== priceRefreshSeq) {
         if (seq === priceRefreshSeq && state.priceStatus === "loading" && !state.pearlUsd?.amount) {
           state.priceStatus = "idle";
         }
@@ -1396,7 +1432,12 @@ export function mountShell(document, {
       }
       paintFiat();
       return state.pearlUsd;
+    } finally {
+      if (priceAbort === controller) priceAbort = null;
+      priceTask = null;
     }
+    })();
+    return priceTask;
   }
 
   function paintAccount(item) {
@@ -1682,6 +1723,7 @@ export function mountShell(document, {
   async function rederiveAfterNetworkChange({ chainChanged = true, previousNetwork = "" } = {}) {
     clearHomeCache();
     clearCursorFresh();
+    dropHomeWarm();
     if (!chainChanged) {
       await saveBook();
       return;
@@ -1738,6 +1780,53 @@ export function mountShell(document, {
     if (explorerUrl) viewTxDetail.dataset.url = explorerUrl;
     else delete viewTxDetail.dataset.url;
     show("screen-tx");
+  }
+
+  function warmStillMatches(item) {
+    return Boolean(
+      homeWarm && item
+      && homeWarm.itemId === item.id
+      && homeWarm.address === item.address
+      && homeWarm.network === activeNetwork(),
+    );
+  }
+  function dropHomeWarm() {
+    homeWarm?.controller.abort();
+    homeEpoch += 1;
+    homeWarm = null;
+  }
+  function startHomeWarm() {
+    const item = currentItem();
+    // A derived total needs the unlocked vault for change and later indexes. Querying the
+    // book address while locked cannot fill the hero, and waiting on it delays the gap scan.
+    if (!item?.address || item.kind === "derived" || !checkAddress(item.address).ok) return;
+    if (warmStillMatches(item)) return;
+    const cached = readHomeCache(item.id);
+    if (cached?.balance != null && Array.isArray(cached.rows)) return;
+    homeWarm?.controller.abort();
+    const epoch = ++homeEpoch;
+    const controller = new AbortController();
+    const network = activeNetwork();
+    const address = item.address;
+    const promise = loadWalletSnapshot(item, {
+      refresh: false,
+      persist: false,
+      commit: false,
+      signal: controller.signal,
+      epoch,
+    }).catch(() => null);
+    homeWarm = { itemId: item.id, address, network, controller, epoch, promise };
+  }
+  async function primeHomeBeforeUnlock() {
+    const item = currentItem();
+    if (item?.id && !readHomeCache(item.id)) {
+      try {
+        const restored = await restoreHomeSnapshot(item.id);
+        if (restored) state.homeCache[item.id] = restored;
+      } catch { /* A missing snapshot must not block the lock screen. */ }
+    }
+    void refreshPearlUsd();
+    startHomeWarm();
   }
 
   async function openHome() {
@@ -1807,6 +1896,9 @@ export function mountShell(document, {
       }
     }
     const hasCache = Boolean(cached && cached.balance != null && Array.isArray(cached.rows));
+    // The gap scan is the derived total. Abort a lock-screen query so it cannot finish
+    // later and publish a book-address balance over the one Send is using.
+    if (derivedRefresh || (homeWarm && !warmStillMatches(item))) dropHomeWarm();
     // A derived wallet still has a gap scan ahead. Do not treat a missing cache as a real total.
     homeBalancePending = !hasCache && derivedRefresh;
     if (hasCache) applyHomeCache(cached);
@@ -1823,6 +1915,9 @@ export function mountShell(document, {
     setHomeSoftRefresh(hasCache);
     const paintHomeSnapshot = (snapshot) => {
       homeBalancePending = false;
+      state.balance = snapshot.balance;
+      state.rows = snapshot.rows;
+      state.activityError = snapshot.activityError || "";
       q("switchAddr").textContent = shortAddr(snapshot.receive);
       q("homeAddr").textContent = snapshot.receive;
       paintBalance();
@@ -1834,13 +1929,25 @@ export function mountShell(document, {
       // The cursor window is not the wallet total: later change addresses often hold the rest.
       // Keep that sum for Send, but do not paint it on the home hero while a gap scan is still coming.
       if (!hasCache) {
-        const quick = await loadWalletSnapshot(item, { refresh: false, persist: !derivedRefresh });
+        let warmed = null;
+        if (warmStillMatches(item)) {
+          try { warmed = await homeWarm.promise; } catch { warmed = null; }
+        }
+        const quick = warmed || await loadWalletSnapshot(item, { refresh: false, persist: !derivedRefresh });
+        if (!quick) throw new Error(t("error.queryFailed"));
         if (generation !== readGeneration || currentItem()?.id !== item.id) return;
         if (derivedRefresh) {
           homeBalancePending = true;
           paintBalance();
           renderActivity(q("homeTx"), [], "screen-home");
         } else {
+          writeHomeCache(item.id, {
+            balance: quick.balance,
+            rows: quick.rows,
+            activityError: quick.activityError,
+            receive: quick.receive,
+            scanAddresses: quick.scanAddresses,
+          });
           paintHomeSnapshot(quick);
         }
       }
@@ -3421,8 +3528,9 @@ export function mountShell(document, {
     else paintFeesLoading();
     markFeeChoice(state.custom);
     paintCustomFeeEst();
+    batchFlow?.syncMode();
     show("screen-send");
-    try { q("sendTo").focus(); } catch { /* The test environment may have no focus. */ }
+    try { (state.sendMode === "batch" ? q("batchList") : q("sendTo")).focus(); } catch { /* The test environment may have no focus. */ }
     void (async () => {
       if (!item?.address) return;
       // Wait for the home gap already in flight, then re-read. Opening send must not race it
@@ -3452,7 +3560,21 @@ export function mountShell(document, {
       toast(t("toast.keyNoSend"));
       return;
     }
+    state.sendMode = "single";
     state.sendMax = false;
+    await presentSend();
+  });
+  q("goBatch").addEventListener("click", async () => {
+    const item = currentItem();
+    if (!item || item.kind === "watch") {
+      toast(t("toast.watchNoSend"));
+      return;
+    }
+    if (item.kind === "key") {
+      toast(t("toast.keyNoSend"));
+      return;
+    }
+    state.sendMode = "batch";
     await presentSend();
   });
   q("sendTo").addEventListener("input", () => {
@@ -3563,6 +3685,42 @@ export function mountShell(document, {
       applyAmountPercent(pct);
     });
   });
+  async function loadSpendable(item) {
+    if (!vault.status.unlocked) throw new Error(t("send.unlockFirst"));
+    await homeCoverageWork.catch(() => {});
+    if (item.kind === "derived" && vault.status.unlocked && !indexesFresh(item, ["receive", "change"])) {
+      await refreshIndexes(item, { chains: ["receive", "change"] });
+    }
+    beginSendReads();
+    const spendSettle = settleSpendLocks();
+    const utxoWait = collectSendUtxos(item, { refresh: false });
+    const [, , { collected }] = await Promise.all([feeWork, spendSettle, utxoWait]);
+    if (collected.length > 100) throw new Error(t("send.utxoCap"));
+    const spendable = typeof spendGuard.excludeLocked === "function"
+      ? await spendGuard.excludeLocked(collected)
+      : collected;
+    if (!spendable.length) {
+      if (collected.length) throw err("err.spend.pendingConflict");
+      if (state.balance != null && state.balance > 0n) throw new Error(t("send.balanceNoUtxo"));
+      throw new Error(t("send.noUtxo"));
+    }
+    await spendGuard.assertAvailable(spendable);
+    return spendable;
+  }
+  async function reserveChangeAddress(item, forbidden) {
+    let changeIndex = Number.isInteger(item.changeIndex) ? item.changeIndex : 0;
+    let change = await vault.address(1, changeIndex, item.account);
+    for (let step = 0; step < 40 && forbidden.has(change); step += 1) {
+      changeIndex += 1;
+      change = await vault.address(1, changeIndex, item.account);
+    }
+    if (forbidden.has(change)) throw new Error(t("send.noChangeAddr"));
+    if (changeIndex !== (Number.isInteger(item.changeIndex) ? item.changeIndex : 0)) {
+      item.changeIndex = changeIndex;
+      await saveBook();
+    }
+    return { address: change, index: changeIndex };
+  }
   async function prepareSendDraft() {
     const item = currentItem();
     syncSendCompose();
@@ -3586,51 +3744,17 @@ export function mountShell(document, {
     setSendActionsBusy(true);
     setSendBusy(true, "send.busy.prepare");
     try {
-      if (!vault.status.unlocked) throw new Error(t("send.unlockFirst"));
-      // Join the scan already running. Only start one if that scan failed and left cursors stale.
-      await homeCoverageWork.catch(() => {});
-      if (item.kind === "derived" && vault.status.unlocked && !indexesFresh(item, ["receive", "change"])) {
-        await refreshIndexes(item, { chains: ["receive", "change"] });
-      }
-      beginSendReads();
-      const spendSettle = settleSpendLocks();
-      const utxoWait = collectSendUtxos(item, { refresh: false });
-      const [, , { collected }] = await Promise.all([feeWork, spendSettle, utxoWait]);
-      if (collected.length > 100) throw new Error(t("send.utxoCap"));
-      const spendable = typeof spendGuard.excludeLocked === "function"
-        ? await spendGuard.excludeLocked(collected)
-        : collected;
-      if (!spendable.length) {
-        if (collected.length) throw err("err.spend.pendingConflict");
-        if (state.balance != null && state.balance > 0n) {
-          throw new Error(t("send.balanceNoUtxo"));
-        }
-        throw new Error(t("send.noUtxo"));
-      }
-      await spendGuard.assertAvailable(spendable);
+      const spendable = await loadSpendable(item);
       const occupied = new Set(spendable.map((utxo) => utxo.address).filter(Boolean));
-      if (occupied.has(parsed.address)) {
-        throw new Error(t("send.selfPay"));
-      }
-      // Change must avoid the receive address and every address this payment spends, including a UTXO sitting on an older change address.
-      let changeIndex = Number.isInteger(item.changeIndex) ? item.changeIndex : 0;
-      let change = await vault.address(1, changeIndex, item.account);
-      for (let step = 0; step < 40 && (change === parsed.address || occupied.has(change)); step += 1) {
-        changeIndex += 1;
-        change = await vault.address(1, changeIndex, item.account);
-      }
-      if (change === parsed.address || occupied.has(change)) {
-        throw new Error(t("send.noChangeAddr"));
-      }
-      if (changeIndex !== (Number.isInteger(item.changeIndex) ? item.changeIndex : 0)) {
-        item.changeIndex = changeIndex;
-        await saveBook();
-      }
+      if (occupied.has(parsed.address)) throw new Error(t("send.selfPay"));
+      const forbidden = new Set(occupied);
+      forbidden.add(parsed.address);
+      const change = await reserveChangeAddress(item, forbidden);
       state.draft = buildDraft({
         utxos: spendable,
         sourceAddress: item.address,
         sourcePath: { branch: 0, index: 0, account: item.account },
-        destination: parsed.address, changeAddress: change, changeIndex,
+        destination: parsed.address, changeAddress: change.address, changeIndex: change.index,
         amount: sendAmountValue(),
         feeRate: selectedRate(), maxFee: "0.1",
         network: activeNetwork(),
@@ -3657,11 +3781,34 @@ export function mountShell(document, {
       setSendBusy(false);
     }
   }
+  batchFlow = mountBatchFlow({
+    q, t, state, show, toast, note, speak, shake, copyText, document,
+    currentItem, money, activeNetwork, selectedRate,
+    loadSpendable, reserveChangeAddress,
+    vault, broadcaster, spendGuard, storage, mainnetStore,
+    saveBook, cacheHomeAfterSpend, openHome, openExternal, requestSendAuth,
+    syncSendCompose, setSendBusy, setSendActionsBusy, explorerTxUrl,
+    rememberDraft,
+  });
   q("toConfirm").addEventListener("click", async () => {
+    if (state.sendMode === "batch") {
+      if (!(await batchFlow.prepare())) return;
+      batchFlow.showReview();
+      return;
+    }
     if (!(await prepareSendDraft())) return;
     show("screen-confirm");
   });
   q("sendDirect").addEventListener("click", async () => {
+    if (state.sendMode === "batch") {
+      if (!(await batchFlow.prepare())) return;
+      if (batchFlow.needsAck()) {
+        batchFlow.showReview();
+        return;
+      }
+      await requestSendAuth();
+      return;
+    }
     if (!(await prepareSendDraft())) return;
     await requestSendAuth();
   });
@@ -3753,7 +3900,8 @@ export function mountShell(document, {
 
   async function signAndSend({ password, useGrace = false, rememberMins = 0 } = {}) {
     if (state.busy) return;
-    if (!state.draft) throw new Error(t("send.noDraft"));
+    const batching = state.sendMode === "batch" && state.batchPlan;
+    if (!state.draft && !batching) throw new Error(t("send.noDraft"));
     state.busy = true;
     q("confirmSend").disabled = true;
     q("signBtn").disabled = true;
@@ -3768,6 +3916,15 @@ export function mountShell(document, {
       if (!useGrace) {
         await ensureUnlockedWithPassword(password);
         state.password = password;
+      }
+      if (batching) {
+        q("screen-unlock").hidden = true;
+        await batchFlow.broadcast({
+          password: useGrace ? "" : password,
+          useGrace,
+          rememberMins: useGrace ? 0 : rememberMins,
+        });
+        return;
       }
       await spendGuard.assertAvailable(state.draft.inputs);
       q("screen-unlock").hidden = true;
@@ -4297,7 +4454,7 @@ export function mountShell(document, {
 
   function collectDraft() {
     const screen = state.screen;
-    if (screen === "screen-send" || screen === "screen-confirm") {
+    if (screen === "screen-send" || screen === "screen-confirm" || screen === "screen-batch-review") {
       return {
         v: 1,
         at: Date.now(),
@@ -4306,6 +4463,14 @@ export function mountShell(document, {
         sendTo: q("sendTo").value,
         sendAmount: q("sendAmount").value,
         sendMax: state.sendMax === true,
+        sendMode: state.sendMode === "batch" ? "batch" : "single",
+        batchList: q("batchList").value,
+        batchEach: q("batchEach").value,
+        batchSplit: q("batchSplit").value,
+        batchMerge: q("batchMerge").checked === true,
+        batchAmountMode: q("batchModeFixed").getAttribute("aria-selected") === "true"
+          ? "fixed"
+          : q("batchModeSplit").getAttribute("aria-selected") === "true" ? "split" : "regular",
         fee: state.fee,
         custom: state.custom === true,
         customRate: q("customRate").value,
@@ -4381,6 +4546,14 @@ export function mountShell(document, {
     return !!item && item.kind !== "watch" && item.kind !== "key";
   }
   async function applySendDraft(draft) {
+    state.sendMode = draft.sendMode === "batch" ? "batch" : "single";
+    batchFlow?.restoreComposer({
+      amountMode: draft.batchAmountMode,
+      list: draft.batchList || "",
+      each: draft.batchEach || "",
+      split: draft.batchSplit || "",
+      merge: draft.batchMerge === true,
+    });
     q("sendTo").value = draft.sendTo || "";
     q("sendAmount").value = draft.sendAmount || "";
     q("customRate").value = draft.customRate || "";
@@ -4576,6 +4749,7 @@ export function mountShell(document, {
     }
     await loadBook();
     paintNetChrome();
+    await primeHomeBeforeUnlock();
     let rawDraft = null;
     try {
       if (typeof storage.getPopupDraft === "function") rawDraft = await storage.getPopupDraft();

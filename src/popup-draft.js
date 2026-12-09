@@ -3,7 +3,7 @@ export const POPUP_DRAFT_TTL_MS = 2 * 60 * 60 * 1000;
 // A mnemonic, seed, or password expires sooner, and the offscreen document clears it when that timer fires.
 export const POPUP_SECRET_DRAFT_TTL_MS = 10 * 60 * 1000;
 
-const SEND_SCREENS = new Set(["screen-send", "screen-confirm"]);
+const SEND_SCREENS = new Set(["screen-send", "screen-confirm", "screen-batch-review"]);
 const SETUP_SCREENS = new Set([
   "screen-password",
   "screen-notice",
@@ -50,6 +50,14 @@ export function sanitizePopupDraft(value, now = Date.now()) {
       sendTo: clip(value.sendTo, 200),
       sendAmount: clip(value.sendAmount, 40),
       sendMax: value.sendMax === true,
+      sendMode: value.sendMode === "batch" ? "batch" : "single",
+      batchList: clip(value.batchList, 200_000),
+      batchEach: clip(value.batchEach, 40),
+      batchSplit: clip(value.batchSplit, 40),
+      batchMerge: value.batchMerge === true,
+      batchAmountMode: value.batchAmountMode === "fixed" || value.batchAmountMode === "split"
+        ? value.batchAmountMode
+        : "regular",
       fee,
       custom: value.custom === true,
       customRate: clip(value.customRate, 8),
