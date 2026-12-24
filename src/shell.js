@@ -4476,6 +4476,9 @@ export function mountShell(document, {
         customRate: q("customRate").value,
       };
     }
+    if (screen === "screen-batch-result" && state.batchResult) {
+      return { v: 1, at: Date.now(), screen, flow: "batch-result" };
+    }
     if (screen === "screen-status" && state.broadcastView) {
       const view = state.broadcastView;
       return {
@@ -4671,8 +4674,14 @@ export function mountShell(document, {
       await applySendDraft(draft);
       return true;
     }
-    if (draft.flow === "status" || draft.flow === "tx") {
+    if (draft.flow === "status" || draft.flow === "tx" || draft.flow === "batch-result") {
       if (!present) {
+        await forgetDraft();
+        return false;
+      }
+      if (draft.flow === "batch-result") {
+        const restored = await batchFlow?.restoreResult?.();
+        if (restored) return true;
         await forgetDraft();
         return false;
       }
@@ -4712,6 +4721,10 @@ export function mountShell(document, {
     if (draft?.flow === "send" && vault.status.unlocked && canResumeSend()) {
       await applySendDraft(draft);
       return;
+    }
+    if (draft?.flow === "batch-result") {
+      const restored = await batchFlow?.restoreResult?.();
+      if (restored) return;
     }
     if (draft && vault.status.unlocked && (draft.flow === "status" || draft.flow === "tx" || draft.flow === "network" || draft.flow === "secret" || draft.flow === "pwchange")) {
       applyPageDraft(draft);

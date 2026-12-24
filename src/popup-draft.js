@@ -63,6 +63,15 @@ export function sanitizePopupDraft(value, now = Date.now()) {
       customRate: clip(value.customRate, 8),
     };
   }
+  if (value.screen === "screen-batch-result" || value.flow === "batch-result") {
+    if (now - value.at > POPUP_DRAFT_TTL_MS) return null;
+    return {
+      v: 1,
+      at: value.at,
+      screen: "screen-batch-result",
+      flow: "batch-result",
+    };
+  }
   if (value.screen === "screen-status" || value.flow === "status") {
     if (now - value.at > POPUP_DRAFT_TTL_MS) return null;
     const status = ["broadcasting", "broadcast", "failed", "unknown"].includes(value.status) ? value.status : "unknown";

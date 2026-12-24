@@ -93,6 +93,18 @@ test("sanitize keeps a send form and drops a recovery phrase left on the passwor
   assert.equal(batch.batchAmountMode, "fixed");
   assert.equal(batch.batchEach, "1");
   assert.equal(batch.batchMerge, true);
+  const batchResult = sanitizePopupDraft({
+    v: 1,
+    at: Date.now(),
+    screen: "screen-batch-result",
+    flow: "batch-result",
+    batchList: `${ADDRESS}, 1`,
+    password: PASSWORD,
+  });
+  assert.equal(batchResult.flow, "batch-result");
+  assert.equal(batchResult.screen, "screen-batch-result");
+  assert.equal(batchResult.batchList, undefined);
+  assert.equal(batchResult.password, undefined);
   const setup = sanitizePopupDraft({
     v: 1,
     at: Date.now(),
@@ -270,6 +282,68 @@ test("leaving batch pay and coming back stays on batch pay", async () => {
   assert.equal(secondDoc.getElementById("batchFixedField").hidden, false);
   assert.equal(secondDoc.getElementById("batchEach").value, "1");
   assert.match(secondDoc.getElementById("batchSummary").textContent, /1/);
+});
+
+test("leaving a finished batch result and coming back stays on that result", async () => {
+  const drafts = draftStore();
+  const txid = "ab".repeat(32);
+  let run = {
+    v: 1,
+    at: Date.now(),
+    network: "Pearl mainnet",
+    rows: [{
+      line: 1, sourceLines: [1], address: ADDRESS, amount: "1", label: "alice",
+      txid, vout: "0", status: "broadcast",
+    }],
+  };
+  const book = {
+    current: "d0",
+    items: [{
+      id: "d0", name: "Account 1", kind: "derived", account: 0,
+      address: ADDRESS, receiveIndex: 0, changeIndex: 0, gapLimit: 1,
+    }],
+  };
+  let unlocked = true;
+  const vault = {
+    get status() { return { exists: true, unlocked, ready: true }; },
+    async init() {},
+    async address() { return ADDRESS; },
+    subscribe() { return () => {}; },
+  };
+  const storage = {
+    ...drafts,
+    async getVault() { return { version: 2 }; },
+    async getBook() { return book; },
+    async setBook() {},
+    async getBatchRun() { return run; },
+    async setBatchRun(next) { run = next; },
+  };
+  const firstDoc = freshDocument();
+  const first = mount(firstDoc, { vault, storage });
+  await first.ready;
+  firstDoc.getElementById("goBatch").click();
+  const list = `${ADDRESS}, 1, alice`;
+  firstDoc.getElementById("batchList").value = list;
+  firstDoc.getElementById("batchList").dispatchEvent(new firstDoc.defaultView.Event("input"));
+  assert.equal(await until(() => drafts.getPopupDraft().then((draft) => draft?.sendMode === "batch")), true);
+  assert.equal(await until(() => firstDoc.getElementById("batchResume").hidden === false), true);
+  firstDoc.getElementById("batchResume").click();
+  assert.equal(firstDoc.getElementById("screen-batch-result").hidden, false);
+  assert.equal(await until(() => drafts.getPopupDraft().then((draft) => draft?.flow === "batch-result")), true);
+
+  unlocked = false;
+  const secondDoc = freshDocument();
+  const second = mount(secondDoc, { vault, storage });
+  await second.ready;
+  assert.equal(secondDoc.getElementById("screen-lock").hidden, true);
+  assert.equal(secondDoc.getElementById("screen-send").hidden, true);
+  assert.equal(secondDoc.getElementById("screen-batch-result").hidden, false);
+  assert.match(secondDoc.getElementById("batchResultSummary").textContent, /1/);
+  assert.match(secondDoc.getElementById("batchResultList").textContent, /alice/);
+
+  secondDoc.getElementById("batchResultHome").click();
+  assert.equal(await until(() => secondDoc.getElementById("screen-home").hidden === false), true);
+  assert.equal(await until(() => drafts.getPopupDraft().then((draft) => draft == null)), true);
 });
 
 test("a locked wallet keeps the send form and returns to it after the password", async () => {

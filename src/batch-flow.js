@@ -658,6 +658,19 @@ export function mountBatchFlow({
     syncMode();
   });
   q("batchResultHome").addEventListener("click", () => openHome());
+  async function restoreResult() {
+    if (typeof storage.getBatchRun !== "function") return false;
+    let saved = null;
+    try { saved = sanitizeBatchRun(await storage.getBatchRun()); }
+    catch { saved = null; }
+    if (!saved) return false;
+    savedRun = saved;
+    state.batchResult = { ...saved, phase: "" };
+    show("screen-batch-result");
+    paint();
+    return true;
+  }
+
   q("batchResume").addEventListener("click", () => {
     if (!savedRun) return;
     state.batchResult = { ...savedRun, phase: "" };
@@ -672,5 +685,5 @@ export function mountBatchFlow({
     }).catch(() => {});
   }
 
-  return { paint, syncMode, ready, prepare, needsAck, showReview, broadcast, clearComposer, restoreComposer };
+  return { paint, syncMode, ready, prepare, needsAck, showReview, broadcast, clearComposer, restoreComposer, restoreResult };
 }
