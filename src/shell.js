@@ -11,6 +11,7 @@ import {
 import { DONATION_ADDRESS } from "./donation.js";
 import { createSpendGuard } from "./spend-guard.js";
 import { buildDraft, parsePrlAmount } from "./transaction.js";
+import { mountBatchFlow } from "./batch-flow.js";
 import { MIN_PASSWORD_LENGTH, UNIFORM_PASSWORD_MIN_LENGTH, isShortUniformPassword } from "./password-policy.js";
 import {
   t, applyDom, getLocale, setLocale, normalizeLocale, DEFAULT_LOCALE,
@@ -171,6 +172,10 @@ export function mountShell(document, {
       paintAvailLine();
       syncSendCompose();
       resetSendActionLabels();
+      batchFlow?.paint();
+    }
+    if (state.screen === "screen-batch-review" || state.screen === "screen-batch-result") {
+      batchFlow?.paint();
     }
     try { if (storage.setLocale) await storage.setLocale(locale); } catch {}
   }
@@ -183,6 +188,7 @@ export function mountShell(document, {
   let homeBalancePending = false;
   // In-flight estimatefee. Review waits so a fast click cannot sign the cold preset.
   let feeWork = Promise.resolve();
+  let batchFlow = null;
   let captureDraft = false;
   let draftWrite = Promise.resolve();
   const DRAFT_FORGET = new Set([
@@ -193,6 +199,11 @@ export function mountShell(document, {
     "screen-structure",
   ]);
   let readGeneration = 0;
+  // Balance/price started while the lock screen is up. openHome reuses it instead of aborting it.
+  let homeEpoch = 0;
+  let homeWarm = null;
+  let priceTask = null;
+  let priceAbort = null;
   function beginReads() {
     readGeneration += 1;
     reads.abort();
@@ -207,14 +218,36 @@ export function mountShell(document, {
   function stopReads() {
     reads.abort();
     sendReads.abort();
+    priceAbort?.abort();
+    homeWarm?.controller.abort();
   }
   function readAddress(address) {
     return fetchAddress(address, { signal: reads.signal });
   }
-  function setPageInert(on) {
+  const SHEETS = ["screen-add-account", "screen-unlock", "screen-account-pw", "screen-remove"];
+  let sheetOpener = null;
+  /** The page behind a sheet or drawer must not take focus or clicks. */
+  function syncPageInert() {
+    const on = SHEETS.some((id) => !q(id).hidden) || !q("accountScrim").hidden || !q("recvPickScrim").hidden;
     for (const id of ["topBar", "bottomNav"]) q(id).inert = on;
     const body = document.querySelector(".wallet > .body");
     if (body) body.inert = on;
+  }
+  function openSheet(id, focusId) {
+    // Read the opener before the page turns inert, because that drops its focus.
+    if (q(id).hidden) sheetOpener = document.activeElement || null;
+    q(id).hidden = false;
+    syncPageInert();
+    try { q(focusId).focus(); } catch { /* The test environment may have no focus. */ }
+  }
+  function closeSheet(id, { restoreFocus = true } = {}) {
+    if (q(id).hidden) return;
+    q(id).hidden = true;
+    syncPageInert();
+    const opener = sheetOpener;
+    sheetOpener = null;
+    if (!restoreFocus) return;
+    try { opener?.focus?.(); } catch { /* The opener may be gone. */ }
   }
   const INDEX_FRESH_MS = 60_000;
   const state = {
@@ -222,6 +255,7 @@ export function mountShell(document, {
     rates: { slow: 1, standard: 10, fast: 100 }, feeFallback: false, feeNote: "", custom: false, draft: null, txid: "",
     updatePendingVersion: "",
     book: { current: "d0", items: [] }, hidden: false, busy: false, balance: null,
+    homeFailed: null, // The error that left the balance unknown, or null.
     rows: [], activityError: "", pendingAdd: "", pendingWatch: "", idleMin: 5,
     cursorBuckets: {},
     savedBook: { current: "d0", items: [] },
@@ -236,6 +270,9 @@ export function mountShell(document, {
     pearlUsd: null,
     priceStatus: "idle",
     sendMax: false,
+    sendMode: "single",
+    batchPlan: null,
+    batchResult: null,
     networkPrefs: initialNetworkPrefs ? normalizeNetworkPrefs(initialNetworkPrefs) : defaultNetworkPrefs(),
     netDraft: null,
     netCustomOpen: false,
@@ -277,9 +314,7 @@ export function mountShell(document, {
     if (id === "screen-welcome" && vault.status.exists && !vault.status.unlocked) id = "screen-lock";
     state.screen = id;
     for (const screen of screens) screen.hidden = screen.id !== id;
-    q("screen-unlock").hidden = true;
-    q("screen-account-pw").hidden = true;
-    q("screen-remove").hidden = true;
+    for (const sheetId of ["screen-unlock", "screen-account-pw", "screen-remove"]) closeSheet(sheetId, { restoreFocus: false });
     const showTop = id === "screen-home" || id === "screen-activity" || id === "screen-settings";
     q("topBar").hidden = !showTop;
     q("bottomNav").hidden = !["screen-home", "screen-activity", "screen-settings", "screen-receive"].includes(id);
@@ -314,14 +349,14 @@ export function mountShell(document, {
         q("accountScrim").hidden = true;
       } else {
         q("accountScrim").hidden = false;
-        setPageInert(true);
+        syncPageInert();
       }
       return;
     }
     if (modal && dialog.open) dialog.close();
     dialog.hidden = true;
     q("accountScrim").hidden = true;
-    setPageInert(false);
+    syncPageInert();
   }
   function pickSheet(open) {
     const dialog = q("recvPickSheet");
@@ -335,14 +370,14 @@ export function mountShell(document, {
         q("recvPickScrim").hidden = true;
       } else {
         q("recvPickScrim").hidden = false;
-        setPageInert(true);
+        syncPageInert();
       }
       return;
     }
     if (modal && dialog.open) dialog.close();
     dialog.hidden = true;
     q("recvPickScrim").hidden = true;
-    if (q("accountSheet").hidden) setPageInert(false);
+    syncPageInert();
   }
 
   function toast(message) {
@@ -743,13 +778,15 @@ export function mountShell(document, {
     }
     return merged;
   }
-  async function loadWalletSnapshot(item, { refresh = true, extraAddresses = [], persist = true } = {}) {
+  async function loadWalletSnapshot(item, { refresh = true, extraAddresses = [], persist = true, signal = null, epoch = null, commit = true } = {}) {
     // Capture the controller that started this call. beginReads() replaces `reads`, so a
     // later check of the global signal would miss the abort and commit a partial sum.
+    // A lock-screen warm-up passes its own signal and epoch so unlock does not cancel it.
     const generation = readGeneration;
-    const signal = reads.signal;
+    const activeSignal = signal || reads.signal;
     const stopIfStale = () => {
-      if (signal.aborted || generation !== readGeneration) {
+      const dropped = epoch == null ? generation !== readGeneration : epoch !== homeEpoch;
+      if (activeSignal.aborted || dropped) {
         throw new DOMException(t("error.queryAborted"), "AbortError");
       }
     };
@@ -767,9 +804,10 @@ export function mountShell(document, {
     const snaps = await Promise.all(scan.map(async (address) => {
       stopIfStale();
       try {
-        return { ok: true, address, snap: await fetchAddress(address, { signal }) };
+        return { ok: true, address, snap: await fetchAddress(address, { signal: activeSignal }) };
       } catch (error) {
-        if (error?.name === "AbortError" || signal.aborted || generation !== readGeneration) {
+        const dropped = epoch == null ? generation !== readGeneration : epoch !== homeEpoch;
+        if (error?.name === "AbortError" || activeSignal.aborted || dropped) {
           throw error?.name === "AbortError" ? error : new DOMException(t("error.queryAborted"), "AbortError");
         }
         return { ok: false, address, error };
@@ -807,9 +845,12 @@ export function mountShell(document, {
       await persistScanAddresses(item.id, scan);
       if (usedGrew) await flushUsedReceivePersists(item.id);
     }
-    state.balance = balance;
-    state.rows = rows;
-    state.activityError = activityError;
+    if (commit) {
+      stopIfStale();
+      state.balance = balance;
+      state.rows = rows;
+      state.activityError = activityError;
+    }
     return { balance, rows, activityError, receive, scanAddresses: scan, entries };
   }
   async function collectSendUtxos(item, { refresh = true } = {}) {
@@ -996,6 +1037,15 @@ export function mountShell(document, {
     }
   }
   function syncSendCompose() {
+    q("maxHint").hidden = state.sendMax !== true;
+    q("sendAmount").classList.toggle("is-long", q("sendAmount").value.length > 13);
+    if (state.sendMode === "batch") {
+      const ok = batchFlow ? batchFlow.ready() : false;
+      q("toConfirm").disabled = !ok;
+      const sendDirect = q("sendDirect");
+      if (sendDirect) sendDirect.disabled = !ok;
+      return;
+    }
     const ok = addressReady() && amountReady();
     q("toConfirm").disabled = !ok;
     const sendDirect = q("sendDirect");
@@ -1060,6 +1110,7 @@ export function mountShell(document, {
     if (loading && !state.feeNote) {
       el.classList.add("is-loading");
       el.textContent = t("fee.querying");
+      if (state.sendMode === "batch") batchFlow?.paint();
       return;
     }
     el.classList.remove("is-loading");
@@ -1068,12 +1119,14 @@ export function mountShell(document, {
     else rate = state.rates[state.fee];
     if (rate == null) {
       el.textContent = "";
+      if (state.sendMode === "batch") batchFlow?.paint();
       return;
     }
     el.textContent = t("fee.selected", {
       rate: Number(rate),
       amount: formatGrains(BigInt(rate) * FEE_ESTIMATE_VB),
     });
+    if (state.sendMode === "batch") batchFlow?.paint();
   }
   function paintFeesLoading() {
     const fees = document.querySelector(".fees");
@@ -1247,6 +1300,26 @@ export function mountShell(document, {
 
   function renderActivity(target, rows, back) {
     target.replaceChildren();
+    if (!rows.length && state.homeFailed && state.balance == null) {
+      const onActivity = target.id === "activityList";
+      const message = speak(state.homeFailed) || t("error.queryFailed");
+      statusLine(
+        target,
+        onActivity ? message : t("home.status.queryFailNotZero", { message }),
+        { label: t("action.retry"), onClick: () => { void (onActivity ? openActivity() : openHome()); } },
+        onActivity ? { title: t("activity.empty.failedTitle") } : {},
+      );
+      return;
+    }
+    if (!rows.length && (state.balance == null || homeBalancePending)) {
+      const box = document.createElement("div");
+      box.className = "activity-skel";
+      box.setAttribute("role", "status");
+      box.setAttribute("aria-label", t("activity.loading"));
+      for (let i = 0; i < 3; i += 1) box.append(document.createElement("i"));
+      target.append(box);
+      return;
+    }
     if (!rows.length) {
       const failed = state.activityError && state.activityError !== ACTIVITY_DATA_MISSING;
       const onActivity = target.id === "activityList";
@@ -1301,6 +1374,12 @@ export function mountShell(document, {
       }
       return;
     }
+    if (state.homeFailed && state.balance == null) {
+      el.hidden = false;
+      el.textContent = t("home.fiat.unknown");
+      paintSpot("hide");
+      return;
+    }
     if (waiting) {
       el.hidden = false;
       el.textContent = t("home.fiat.loading");
@@ -1334,8 +1413,15 @@ export function mountShell(document, {
       eyeOff.hidden = !state.hidden;
     }
     const el = q("homeBalance");
+    el.classList.remove("is-long", "is-xlong");
     if (state.hidden) {
       el.textContent = "••••";
+      el.classList.remove("skel");
+      paintFiat();
+      return;
+    }
+    if (state.homeFailed && state.balance == null) {
+      el.textContent = t("home.balance.unknown");
       el.classList.remove("skel");
       paintFiat();
       return;
@@ -1348,7 +1434,10 @@ export function mountShell(document, {
     }
     el.classList.remove("skel");
     // Home uses full PEARL precision (8 decimals), matching the desktop wallet.
-    el.textContent = pretty(state.balance);
+    const text = pretty(state.balance);
+    el.textContent = text;
+    if (text.length > 19) el.classList.add("is-xlong");
+    else if (text.length > 16) el.classList.add("is-long");
     paintFiat();
   }
   const PRICE_FRESH_MS = 60_000;
@@ -1365,12 +1454,16 @@ export function mountShell(document, {
       paintFiat();
       return state.pearlUsd;
     }
+    if (priceTask) return priceTask;
+    const controller = new AbortController();
+    priceAbort = controller;
     const seq = ++priceRefreshSeq;
     state.priceStatus = "loading";
     paintFiat();
+    priceTask = (async () => {
     try {
-      const spot = await fetchPearlUsdSpot({ signal: reads.signal });
-      if (seq !== priceRefreshSeq || reads.signal.aborted) return null;
+      const spot = await fetchPearlUsdSpot({ signal: controller.signal });
+      if (seq !== priceRefreshSeq || controller.signal.aborted) return null;
       state.pearlUsd = {
         amount: spot.amount,
         scaled: spot.scaled,
@@ -1382,7 +1475,7 @@ export function mountShell(document, {
       paintFiat();
       return state.pearlUsd;
     } catch (error) {
-      if (error?.name === "AbortError" || reads.signal.aborted || seq !== priceRefreshSeq) {
+      if (error?.name === "AbortError" || controller.signal.aborted || seq !== priceRefreshSeq) {
         if (seq === priceRefreshSeq && state.priceStatus === "loading" && !state.pearlUsd?.amount) {
           state.priceStatus = "idle";
         }
@@ -1396,7 +1489,12 @@ export function mountShell(document, {
       }
       paintFiat();
       return state.pearlUsd;
+    } finally {
+      if (priceAbort === controller) priceAbort = null;
+      priceTask = null;
     }
+    })();
+    return priceTask;
   }
 
   function paintAccount(item) {
@@ -1682,6 +1780,7 @@ export function mountShell(document, {
   async function rederiveAfterNetworkChange({ chainChanged = true, previousNetwork = "" } = {}) {
     clearHomeCache();
     clearCursorFresh();
+    dropHomeWarm();
     if (!chainChanged) {
       await saveBook();
       return;
@@ -1740,7 +1839,64 @@ export function mountShell(document, {
     show("screen-tx");
   }
 
+  function warmStillMatches(item) {
+    return Boolean(
+      homeWarm && item
+      && homeWarm.itemId === item.id
+      && homeWarm.address === item.address
+      && homeWarm.network === activeNetwork(),
+    );
+  }
+  function dropHomeWarm() {
+    homeWarm?.controller.abort();
+    homeEpoch += 1;
+    homeWarm = null;
+  }
+  function startHomeWarm() {
+    const item = currentItem();
+    // A derived total needs the unlocked vault for change and later indexes. Querying the
+    // book address while locked cannot fill the hero, and waiting on it delays the gap scan.
+    if (!item?.address || item.kind === "derived" || !checkAddress(item.address).ok) return;
+    if (warmStillMatches(item)) return;
+    const cached = readHomeCache(item.id);
+    if (cached?.balance != null && Array.isArray(cached.rows)) return;
+    homeWarm?.controller.abort();
+    const epoch = ++homeEpoch;
+    const controller = new AbortController();
+    const network = activeNetwork();
+    const address = item.address;
+    const promise = loadWalletSnapshot(item, {
+      refresh: false,
+      persist: false,
+      commit: false,
+      signal: controller.signal,
+      epoch,
+    }).catch(() => null);
+    homeWarm = { itemId: item.id, address, network, controller, epoch, promise };
+  }
+  async function primeHomeBeforeUnlock() {
+    const item = currentItem();
+    if (item?.id && !readHomeCache(item.id)) {
+      try {
+        const restored = await restoreHomeSnapshot(item.id);
+        if (restored) state.homeCache[item.id] = restored;
+      } catch { /* A missing snapshot must not block the lock screen. */ }
+    }
+    void refreshPearlUsd();
+    startHomeWarm();
+  }
+
+  /** Home and activity show balances and history, so a locked vault always goes back to the lock screen. */
+  function redirectIfLocked() {
+    if (!vault.status.exists || vault.status.unlocked) return false;
+    // The user chose to leave the remembered page. Do not reopen it after the password.
+    void forgetDraft();
+    setLockHint("");
+    show("screen-lock");
+    return true;
+  }
   async function openHome() {
+    if (redirectIfLocked()) return;
     beginReads();
     const generation = readGeneration;
     try { await settleSpendLocks(); } catch { /* Pin settle must not block the home paint. */ }
@@ -1772,6 +1928,7 @@ export function mountShell(document, {
     }
     if (!item.address) {
       state.balance = null;
+      state.homeFailed = null;
       state.rows = [];
       paintBalance();
       q("switchAddr").textContent = "";
@@ -1789,6 +1946,7 @@ export function mountShell(document, {
       });
       q("homeBalance").classList.remove("skel");
       q("homeBalance").textContent = state.hidden ? "••••" : t("home.balance.unknown");
+      q("homeFiat").textContent = t("home.fiat.unknown");
       return;
     }
     // Home chip is always the first receive address (0/0), never a temporary receive-page address.
@@ -1807,8 +1965,12 @@ export function mountShell(document, {
       }
     }
     const hasCache = Boolean(cached && cached.balance != null && Array.isArray(cached.rows));
+    // The gap scan is the derived total. Abort a lock-screen query so it cannot finish
+    // later and publish a book-address balance over the one Send is using.
+    if (derivedRefresh || (homeWarm && !warmStillMatches(item))) dropHomeWarm();
     // A derived wallet still has a gap scan ahead. Do not treat a missing cache as a real total.
     homeBalancePending = !hasCache && derivedRefresh;
+    state.homeFailed = null;
     if (hasCache) applyHomeCache(cached);
     else {
       state.balance = null;
@@ -1823,6 +1985,9 @@ export function mountShell(document, {
     setHomeSoftRefresh(hasCache);
     const paintHomeSnapshot = (snapshot) => {
       homeBalancePending = false;
+      state.balance = snapshot.balance;
+      state.rows = snapshot.rows;
+      state.activityError = snapshot.activityError || "";
       q("switchAddr").textContent = shortAddr(snapshot.receive);
       q("homeAddr").textContent = snapshot.receive;
       paintBalance();
@@ -1834,13 +1999,25 @@ export function mountShell(document, {
       // The cursor window is not the wallet total: later change addresses often hold the rest.
       // Keep that sum for Send, but do not paint it on the home hero while a gap scan is still coming.
       if (!hasCache) {
-        const quick = await loadWalletSnapshot(item, { refresh: false, persist: !derivedRefresh });
+        let warmed = null;
+        if (warmStillMatches(item)) {
+          try { warmed = await homeWarm.promise; } catch { warmed = null; }
+        }
+        const quick = warmed || await loadWalletSnapshot(item, { refresh: false, persist: !derivedRefresh });
+        if (!quick) throw new Error(t("error.queryFailed"));
         if (generation !== readGeneration || currentItem()?.id !== item.id) return;
         if (derivedRefresh) {
           homeBalancePending = true;
           paintBalance();
           renderActivity(q("homeTx"), [], "screen-home");
         } else {
+          writeHomeCache(item.id, {
+            balance: quick.balance,
+            rows: quick.rows,
+            activityError: quick.activityError,
+            receive: quick.receive,
+            scanAddresses: quick.scanAddresses,
+          });
           paintHomeSnapshot(quick);
         }
       }
@@ -1864,28 +2041,28 @@ export function mountShell(document, {
       if (homeBalancePending && state.balance != null) {
         homeBalancePending = false;
         paintBalance();
+        renderActivity(q("homeTx"), (state.rows || []).slice(0, 4), "screen-home");
       }
       if (hasCache || state.balance != null) {
         toast(speak(error) || t("toast.refreshFailBalance"));
         return;
       }
-      q("homeBalance").classList.remove("skel");
-      q("homeBalance").textContent = state.hidden ? "••••" : t("home.balance.unknown");
-      paintFiat();
-      statusLine(q("homeTx"), t("home.status.queryFailNotZero", { message: speak(error) || t("error.queryFailed") }), {
-        label: t("action.retry"),
-        onClick: () => { openHome(); },
-      });
+      homeBalancePending = false;
+      state.homeFailed = error || new Error(t("error.queryFailed"));
+      paintBalance();
+      renderActivity(q("homeTx"), [], "screen-home");
     }
   }
 
   async function openActivity() {
+    if (redirectIfLocked()) return;
     const item = currentItem();
     show("screen-activity");
     if (!item?.address) {
       statusLine(q("activityList"), t("home.noAddressList"));
       return;
     }
+    state.homeFailed = null;
     renderActivity(q("activityList"), state.rows || [], "screen-activity");
     beginReads();
     const generation = readGeneration;
@@ -1904,10 +2081,17 @@ export function mountShell(document, {
         toast(speak(error) || t("toast.activityRefreshFail"));
         return;
       }
-      statusLine(q("activityList"), `${speak(error) || t("error.queryFailed")}`, {
+      if (state.balance == null) {
+        homeBalancePending = false;
+        state.homeFailed = error || new Error(t("error.queryFailed"));
+        paintBalance();
+        renderActivity(q("activityList"), [], "screen-activity");
+        return;
+      }
+      statusLine(q("activityList"), speak(error) || t("error.queryFailed"), {
         label: t("action.retry"),
         onClick: () => { openActivity(); },
-      });
+      }, { title: t("activity.empty.failedTitle") });
     }
   }
 
@@ -1939,7 +2123,7 @@ export function mountShell(document, {
     sheet(false);
     q("sheetPw").value = "";
     note("sheetPwError", "");
-    q("screen-account-pw").hidden = false;
+    openSheet("screen-account-pw", "sheetPw");
   }
 
   // Sensitive actions go through here: verify the password when already unlocked, otherwise unlock. Do not treat "already unlocked" as a wrong password.
@@ -2001,10 +2185,10 @@ export function mountShell(document, {
     return false;
   }
   function showAddAccountWarn() {
-    q("screen-add-account").hidden = false;
+    openSheet("screen-add-account", "cancelAddAccount");
   }
   function hideAddAccountWarn() {
-    q("screen-add-account").hidden = true;
+    closeSheet("screen-add-account");
   }
   async function beginDerived({ skipWarn = false } = {}) {
     if (!skipWarn && await previousAccountsLackHistory()) {
@@ -2586,15 +2770,20 @@ export function mountShell(document, {
   q("accountSheet").addEventListener("close", () => {
     q("accountSheet").hidden = true;
     q("accountScrim").hidden = true;
-    setPageInert(false);
+    syncPageInert();
   });
   q("accountSheet").addEventListener("click", (event) => {
     if (event.target === q("accountSheet")) sheet(false);
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    if (!q("screen-add-account").hidden) {
-      hideAddAccountWarn();
+    const openId = SHEETS.find((id) => !q(id).hidden);
+    if (openId) {
+      // Chrome closes the whole popup on Escape unless the page handles it.
+      event.preventDefault();
+      if (state.busy) return;
+      if (openId === "screen-remove") closeRemoveSheet();
+      else closeSheet(openId);
       return;
     }
     if (!q("recvPickSheet").hidden) {
@@ -2603,12 +2792,22 @@ export function mountShell(document, {
     }
     if (!q("accountSheet").hidden) sheet(false);
   });
+  // Arrow keys move between options without choosing one: some choices save or ask for permission at once.
+  document.addEventListener("keydown", (event) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    const current = step && event.target?.closest?.('[role="radio"]');
+    const group = current?.closest('[role="radiogroup"]');
+    if (!group) return;
+    const options = [...group.querySelectorAll('[role="radio"]')].filter((item) => !item.disabled && !item.hidden);
+    event.preventDefault();
+    options[(options.indexOf(current) + step + options.length) % options.length]?.focus();
+  });
   q("closeRecvPick").addEventListener("click", () => pickSheet(false));
   q("recvPickScrim").addEventListener("click", () => pickSheet(false));
   q("recvPickSheet").addEventListener("close", () => {
     q("recvPickSheet").hidden = true;
     q("recvPickScrim").hidden = true;
-    if (q("accountSheet").hidden) setPageInert(false);
+    syncPageInert();
   });
   q("recvPickSheet").addEventListener("click", (event) => {
     if (event.target === q("recvPickSheet")) pickSheet(false);
@@ -2647,7 +2846,7 @@ export function mountShell(document, {
       q("confirmAddAccount").dataset.busy = "";
     }
   });
-  q("closeAccountPw").addEventListener("click", () => { q("screen-account-pw").hidden = true; });
+  q("closeAccountPw").addEventListener("click", () => closeSheet("screen-account-pw"));
   q("sheetPwNext").addEventListener("click", async () => {
     const password = q("sheetPw").value;
     try {
@@ -2655,7 +2854,7 @@ export function mountShell(document, {
       state.password = password;
       q("sheetPw").value = "";
       note("sheetPwError", "");
-      q("screen-account-pw").hidden = true;
+      closeSheet("screen-account-pw");
       if (state.pendingAdd === "derived") await beginDerived();
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
@@ -3421,8 +3620,9 @@ export function mountShell(document, {
     else paintFeesLoading();
     markFeeChoice(state.custom);
     paintCustomFeeEst();
+    batchFlow?.syncMode();
     show("screen-send");
-    try { q("sendTo").focus(); } catch { /* The test environment may have no focus. */ }
+    try { (state.sendMode === "batch" ? q("batchList") : q("sendTo")).focus(); } catch { /* The test environment may have no focus. */ }
     void (async () => {
       if (!item?.address) return;
       // Wait for the home gap already in flight, then re-read. Opening send must not race it
@@ -3452,7 +3652,21 @@ export function mountShell(document, {
       toast(t("toast.keyNoSend"));
       return;
     }
+    state.sendMode = "single";
     state.sendMax = false;
+    await presentSend();
+  });
+  q("goBatch").addEventListener("click", async () => {
+    const item = currentItem();
+    if (!item || item.kind === "watch") {
+      toast(t("toast.watchNoSend"));
+      return;
+    }
+    if (item.kind === "key") {
+      toast(t("toast.keyNoSend"));
+      return;
+    }
+    state.sendMode = "batch";
     await presentSend();
   });
   q("sendTo").addEventListener("input", () => {
@@ -3563,6 +3777,42 @@ export function mountShell(document, {
       applyAmountPercent(pct);
     });
   });
+  async function loadSpendable(item) {
+    if (!vault.status.unlocked) throw new Error(t("send.unlockFirst"));
+    await homeCoverageWork.catch(() => {});
+    if (item.kind === "derived" && vault.status.unlocked && !indexesFresh(item, ["receive", "change"])) {
+      await refreshIndexes(item, { chains: ["receive", "change"] });
+    }
+    beginSendReads();
+    const spendSettle = settleSpendLocks();
+    const utxoWait = collectSendUtxos(item, { refresh: false });
+    const [, , { collected }] = await Promise.all([feeWork, spendSettle, utxoWait]);
+    if (collected.length > 100) throw new Error(t("send.utxoCap"));
+    const spendable = typeof spendGuard.excludeLocked === "function"
+      ? await spendGuard.excludeLocked(collected)
+      : collected;
+    if (!spendable.length) {
+      if (collected.length) throw err("err.spend.pendingConflict");
+      if (state.balance != null && state.balance > 0n) throw new Error(t("send.balanceNoUtxo"));
+      throw new Error(t("send.noUtxo"));
+    }
+    await spendGuard.assertAvailable(spendable);
+    return spendable;
+  }
+  async function reserveChangeAddress(item, forbidden) {
+    let changeIndex = Number.isInteger(item.changeIndex) ? item.changeIndex : 0;
+    let change = await vault.address(1, changeIndex, item.account);
+    for (let step = 0; step < 40 && forbidden.has(change); step += 1) {
+      changeIndex += 1;
+      change = await vault.address(1, changeIndex, item.account);
+    }
+    if (forbidden.has(change)) throw new Error(t("send.noChangeAddr"));
+    if (changeIndex !== (Number.isInteger(item.changeIndex) ? item.changeIndex : 0)) {
+      item.changeIndex = changeIndex;
+      await saveBook();
+    }
+    return { address: change, index: changeIndex };
+  }
   async function prepareSendDraft() {
     const item = currentItem();
     syncSendCompose();
@@ -3586,51 +3836,17 @@ export function mountShell(document, {
     setSendActionsBusy(true);
     setSendBusy(true, "send.busy.prepare");
     try {
-      if (!vault.status.unlocked) throw new Error(t("send.unlockFirst"));
-      // Join the scan already running. Only start one if that scan failed and left cursors stale.
-      await homeCoverageWork.catch(() => {});
-      if (item.kind === "derived" && vault.status.unlocked && !indexesFresh(item, ["receive", "change"])) {
-        await refreshIndexes(item, { chains: ["receive", "change"] });
-      }
-      beginSendReads();
-      const spendSettle = settleSpendLocks();
-      const utxoWait = collectSendUtxos(item, { refresh: false });
-      const [, , { collected }] = await Promise.all([feeWork, spendSettle, utxoWait]);
-      if (collected.length > 100) throw new Error(t("send.utxoCap"));
-      const spendable = typeof spendGuard.excludeLocked === "function"
-        ? await spendGuard.excludeLocked(collected)
-        : collected;
-      if (!spendable.length) {
-        if (collected.length) throw err("err.spend.pendingConflict");
-        if (state.balance != null && state.balance > 0n) {
-          throw new Error(t("send.balanceNoUtxo"));
-        }
-        throw new Error(t("send.noUtxo"));
-      }
-      await spendGuard.assertAvailable(spendable);
+      const spendable = await loadSpendable(item);
       const occupied = new Set(spendable.map((utxo) => utxo.address).filter(Boolean));
-      if (occupied.has(parsed.address)) {
-        throw new Error(t("send.selfPay"));
-      }
-      // Change must avoid the receive address and every address this payment spends, including a UTXO sitting on an older change address.
-      let changeIndex = Number.isInteger(item.changeIndex) ? item.changeIndex : 0;
-      let change = await vault.address(1, changeIndex, item.account);
-      for (let step = 0; step < 40 && (change === parsed.address || occupied.has(change)); step += 1) {
-        changeIndex += 1;
-        change = await vault.address(1, changeIndex, item.account);
-      }
-      if (change === parsed.address || occupied.has(change)) {
-        throw new Error(t("send.noChangeAddr"));
-      }
-      if (changeIndex !== (Number.isInteger(item.changeIndex) ? item.changeIndex : 0)) {
-        item.changeIndex = changeIndex;
-        await saveBook();
-      }
+      if (occupied.has(parsed.address)) throw new Error(t("send.selfPay"));
+      const forbidden = new Set(occupied);
+      forbidden.add(parsed.address);
+      const change = await reserveChangeAddress(item, forbidden);
       state.draft = buildDraft({
         utxos: spendable,
         sourceAddress: item.address,
         sourcePath: { branch: 0, index: 0, account: item.account },
-        destination: parsed.address, changeAddress: change, changeIndex,
+        destination: parsed.address, changeAddress: change.address, changeIndex: change.index,
         amount: sendAmountValue(),
         feeRate: selectedRate(), maxFee: "0.1",
         network: activeNetwork(),
@@ -3657,15 +3873,39 @@ export function mountShell(document, {
       setSendBusy(false);
     }
   }
+  batchFlow = mountBatchFlow({
+    q, t, state, show, toast, note, speak, shake, copyText, document,
+    currentItem, money, activeNetwork, selectedRate,
+    loadSpendable, reserveChangeAddress,
+    vault, broadcaster, spendGuard, storage, mainnetStore,
+    saveBook, cacheHomeAfterSpend, openHome, openExternal, requestSendAuth,
+    syncSendCompose, setSendBusy, setSendActionsBusy, explorerTxUrl,
+    rememberDraft,
+  });
   q("toConfirm").addEventListener("click", async () => {
+    if (state.sendMode === "batch") {
+      if (!(await batchFlow.prepare())) return;
+      batchFlow.showReview();
+      return;
+    }
     if (!(await prepareSendDraft())) return;
     show("screen-confirm");
   });
   q("sendDirect").addEventListener("click", async () => {
+    if (state.sendMode === "batch") {
+      if (!(await batchFlow.prepare())) return;
+      if (batchFlow.needsAck()) {
+        batchFlow.showReview();
+        return;
+      }
+      await requestSendAuth({ reviewed: false });
+      return;
+    }
     if (!(await prepareSendDraft())) return;
-    await requestSendAuth();
+    await requestSendAuth({ reviewed: false });
   });
   const SEND_AUTH_PRESETS = [5, 15, 30];
+  let unlockWithGrace = false;
   function paintSendAuthOptions() {
     const remember = q("sendAuthRemember");
     const minsBox = q("sendAuthMins");
@@ -3687,27 +3927,54 @@ export function mountShell(document, {
     const raw = Number(q("sendAuthMins")?.querySelector("[aria-checked='true']")?.dataset?.mins);
     return SEND_AUTH_PRESETS.includes(raw) ? raw : 5;
   }
-  function openUnlockForSend() {
-    note("unlockError", "");
+  /** The sheet is the last look before signing, so it always says who gets paid and how much. */
+  function paintUnlockSummary() {
+    const batch = state.sendMode === "batch" ? batchFlow?.planTotals() : null;
+    const draft = state.draft;
+    q("unlockSummary").hidden = !batch && !draft;
+    q("unlockAddr").hidden = Boolean(batch);
+    q("unlockTo").textContent = batch ? batch.title : t("confirm.recipient");
+    q("unlockAmountLabel").textContent = batch ? t("batch.reviewPay") : t("confirm.amount");
+    if (batch) {
+      q("unlockAddr").replaceChildren();
+      q("unlockAmount").textContent = money(batch.payment);
+      q("unlockFee").textContent = money(batch.fee);
+      q("unlockTotal").textContent = money(batch.debit);
+      return;
+    }
+    if (!draft) return;
+    fillAddress(q("unlockAddr"), draft.destination || "");
+    q("unlockAmount").textContent = money(draft.payment);
+    q("unlockFee").textContent = money(draft.fee);
+    q("unlockTotal").textContent = money(BigInt(draft.payment) + BigInt(draft.fee));
+  }
+  function openUnlockForSend({ grace = false, error = "" } = {}) {
+    unlockWithGrace = grace;
+    q("unlockTitle").textContent = t(grace ? "unlock.confirmTitle" : "unlock.title");
+    q("unlockPwBlock").hidden = grace;
+    paintUnlockSummary();
+    note("unlockError", error);
     const remember = q("sendAuthRemember");
     if (remember) remember.checked = false;
     paintSendAuthOptions();
-    q("screen-unlock").hidden = false;
-    try { q("unlockPw").focus(); } catch { /* The test environment may have no focus. */ }
+    // Without a password, keep focus off the send button so a repeated Enter cannot confirm it.
+    openSheet("screen-unlock", grace ? "closeUnlock" : "unlockPw");
   }
-  async function requestSendAuth() {
-    if (typeof vault.sendAuthStatus === "function") {
-      try {
-        const status = await vault.sendAuthStatus();
-        if (status?.active) {
-          void signAndSend({ useGrace: true });
-          return;
-        }
-      } catch { /* Fall through to the password sheet. */ }
+  async function sendGraceActive() {
+    if (typeof vault.sendAuthStatus !== "function") return false;
+    try { return (await vault.sendAuthStatus())?.active === true; }
+    catch { return false; }
+  }
+  /** `reviewed` means a review page already showed the recipient, amount, and fee. */
+  async function requestSendAuth({ reviewed = true } = {}) {
+    if (!(await sendGraceActive())) {
+      openUnlockForSend();
+      return;
     }
-    openUnlockForSend();
+    if (reviewed) void signAndSend({ useGrace: true });
+    else openUnlockForSend({ grace: true });
   }
-  q("closeUnlock").addEventListener("click", () => { q("screen-unlock").hidden = true; });
+  q("closeUnlock").addEventListener("click", () => closeSheet("screen-unlock"));
   q("sendAuthRemember")?.addEventListener("change", () => paintSendAuthOptions());
   q("sendAuthMins")?.addEventListener("click", (event) => {
     const button = event.target.closest(".send-auth-min");
@@ -3753,7 +4020,8 @@ export function mountShell(document, {
 
   async function signAndSend({ password, useGrace = false, rememberMins = 0 } = {}) {
     if (state.busy) return;
-    if (!state.draft) throw new Error(t("send.noDraft"));
+    const batching = state.sendMode === "batch" && state.batchPlan;
+    if (!state.draft && !batching) throw new Error(t("send.noDraft"));
     state.busy = true;
     q("confirmSend").disabled = true;
     q("signBtn").disabled = true;
@@ -3769,8 +4037,17 @@ export function mountShell(document, {
         await ensureUnlockedWithPassword(password);
         state.password = password;
       }
+      if (batching) {
+        closeSheet("screen-unlock", { restoreFocus: false });
+        await batchFlow.broadcast({
+          password: useGrace ? "" : password,
+          useGrace,
+          rememberMins: useGrace ? 0 : rememberMins,
+        });
+        return;
+      }
       await spendGuard.assertAvailable(state.draft.inputs);
-      q("screen-unlock").hidden = true;
+      closeSheet("screen-unlock", { restoreFocus: false });
       setSendBusy(true, "send.busy.broadcast");
       paintBroadcast({ status: "broadcasting" });
       show("screen-status");
@@ -3832,13 +4109,13 @@ export function mountShell(document, {
       const needsUnlock = Boolean(
         unpacked?.key && /unlock|password|Password|wrongPassword/i.test(unpacked.key),
       ) || /解锁|密码/.test(speak(error)) || /解锁|密码/.test(message);
-      note("unlockError", passwordUserMessage(message, "toast.sendFailed"));
+      const failText = passwordUserMessage(message, "toast.sendFailed");
       if (/^[0-9a-f]{64}$/.test(q("statusDetail").textContent) === false) {
         if (useGrace || needsUnlock || password != null) {
-          openUnlockForSend();
+          openUnlockForSend({ error: failText });
           shake(q("screen-unlock"));
         } else {
-          toast(passwordUserMessage(message, "toast.sendFailed"));
+          toast(failText);
           show("screen-confirm");
         }
       }
@@ -3855,7 +4132,13 @@ export function mountShell(document, {
   q("confirmSend").addEventListener("click", () => {
     void requestSendAuth();
   });
-  q("signBtn").addEventListener("click", () => {
+  q("signBtn").addEventListener("click", async () => {
+    if (unlockWithGrace) {
+      // The window may have run out while the sheet was open.
+      if (await sendGraceActive()) void signAndSend({ useGrace: true });
+      else openUnlockForSend();
+      return;
+    }
     const remember = q("sendAuthRemember")?.checked === true;
     void signAndSend({
       password: q("unlockPw").value,
@@ -4111,22 +4394,25 @@ export function mountShell(document, {
       q("saveIdleCustom").dataset.busy = "";
     }
   });
-  q("lockNow").addEventListener("click", () => {
+  q("lockNow").addEventListener("click", async () => {
     clearSecrets();
+    // Auto-lock keeps the password-free window. An explicit lock ends it, so the seed is wiped too.
+    if (typeof vault.clearSendAuth === "function") {
+      try { await vault.clearSendAuth(); } catch { /* Lock anyway. */ }
+    }
     vault.lock();
     setLockHint("");
     show("screen-lock");
   });
   function closeRemoveSheet() {
-    q("screen-remove").hidden = true;
+    closeSheet("screen-remove");
     q("removePw").value = "";
     note("removeError", "");
   }
   q("removeVault").addEventListener("click", () => {
     if (watchAccountSelected()) return;
     closeRemoveSheet();
-    q("screen-remove").hidden = false;
-    try { q("removePw").focus(); } catch { /* The test environment may have no focus. */ }
+    openSheet("screen-remove", "removePw");
   });
   q("closeRemove").addEventListener("click", closeRemoveSheet);
   q("cancelRemove").addEventListener("click", closeRemoveSheet);
@@ -4251,6 +4537,8 @@ export function mountShell(document, {
   }));
   q("hideBalance").addEventListener("click", () => { state.hidden = !state.hidden; paintBalance(); });
   document.addEventListener("keydown", (event) => {
+    // A field that handled Enter itself (address, amount) must not also press the primary button.
+    if (event.defaultPrevented) return;
     if (event.key !== "Enter" || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
     const target = event.target;
     if (!target || typeof target.closest !== "function") return;
@@ -4297,7 +4585,7 @@ export function mountShell(document, {
 
   function collectDraft() {
     const screen = state.screen;
-    if (screen === "screen-send" || screen === "screen-confirm") {
+    if (screen === "screen-send" || screen === "screen-confirm" || screen === "screen-batch-review") {
       return {
         v: 1,
         at: Date.now(),
@@ -4306,10 +4594,21 @@ export function mountShell(document, {
         sendTo: q("sendTo").value,
         sendAmount: q("sendAmount").value,
         sendMax: state.sendMax === true,
+        sendMode: state.sendMode === "batch" ? "batch" : "single",
+        batchList: q("batchList").value,
+        batchEach: q("batchEach").value,
+        batchSplit: q("batchSplit").value,
+        batchMerge: q("batchMerge").checked === true,
+        batchAmountMode: q("batchModeFixed").getAttribute("aria-selected") === "true"
+          ? "fixed"
+          : q("batchModeSplit").getAttribute("aria-selected") === "true" ? "split" : "regular",
         fee: state.fee,
         custom: state.custom === true,
         customRate: q("customRate").value,
       };
+    }
+    if (screen === "screen-batch-result" && state.batchResult) {
+      return { v: 1, at: Date.now(), screen, flow: "batch-result" };
     }
     if (screen === "screen-status" && state.broadcastView) {
       const view = state.broadcastView;
@@ -4381,6 +4680,14 @@ export function mountShell(document, {
     return !!item && item.kind !== "watch" && item.kind !== "key";
   }
   async function applySendDraft(draft) {
+    state.sendMode = draft.sendMode === "batch" ? "batch" : "single";
+    batchFlow?.restoreComposer({
+      amountMode: draft.batchAmountMode,
+      list: draft.batchList || "",
+      each: draft.batchEach || "",
+      split: draft.batchSplit || "",
+      merge: draft.batchMerge === true,
+    });
     q("sendTo").value = draft.sendTo || "";
     q("sendAmount").value = draft.sendAmount || "";
     q("customRate").value = draft.customRate || "";
@@ -4498,8 +4805,19 @@ export function mountShell(document, {
       await applySendDraft(draft);
       return true;
     }
-    if (draft.flow === "status" || draft.flow === "tx") {
+    if (draft.flow === "status" || draft.flow === "tx" || draft.flow === "batch-result") {
       if (!present) {
+        await forgetDraft();
+        return false;
+      }
+      // The broadcast status page only has a public txid. These two show recipients and amounts.
+      if (draft.flow !== "status" && !vault.status.unlocked) {
+        show("screen-lock");
+        return true;
+      }
+      if (draft.flow === "batch-result") {
+        const restored = await batchFlow?.restoreResult?.();
+        if (restored) return true;
         await forgetDraft();
         return false;
       }
@@ -4540,6 +4858,10 @@ export function mountShell(document, {
       await applySendDraft(draft);
       return;
     }
+    if (draft?.flow === "batch-result" && vault.status.unlocked) {
+      const restored = await batchFlow?.restoreResult?.();
+      if (restored) return;
+    }
     if (draft && vault.status.unlocked && (draft.flow === "status" || draft.flow === "tx" || draft.flow === "network" || draft.flow === "secret" || draft.flow === "pwchange")) {
       applyPageDraft(draft);
       return;
@@ -4576,6 +4898,7 @@ export function mountShell(document, {
     }
     await loadBook();
     paintNetChrome();
+    await primeHomeBeforeUnlock();
     let rawDraft = null;
     try {
       if (typeof storage.getPopupDraft === "function") rawDraft = await storage.getPopupDraft();

@@ -1,4 +1,4 @@
-import { err } from "./i18n.js";
+import { err, packMessage } from "./i18n.js";
 import { BLOCKBOOK_ORIGIN } from "./blockbook.js";
 
 const TXID_PATTERN = /^[0-9a-f]{64}$/;
@@ -14,11 +14,11 @@ export class BlockbookBroadcastError extends Error {
 }
 
 function failureMessage(kind, status) {
-  if (kind === "network") return "连不上索引节点";
-  if (kind === "parse") return "索引节点返回的广播响应无法解析";
-  if (kind === "rejected") return "索引节点拒绝了这笔交易";
-  if (kind === "shape") return "索引节点返回的广播结果无法校验";
-  return `索引节点返回 HTTP ${status}`;
+  if (kind === "network") return packMessage("err.indexer.network");
+  if (kind === "parse") return packMessage("err.indexer.broadcastNotJson");
+  if (kind === "rejected") return packMessage("err.indexer.txRejected");
+  if (kind === "shape") return packMessage("err.indexer.broadcastShape");
+  return packMessage("err.indexer.http", { status });
 }
 
 function normalizeTxid(value) {

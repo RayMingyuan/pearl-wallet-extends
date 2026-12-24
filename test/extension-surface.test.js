@@ -70,11 +70,11 @@ test("built extension is MV3 with a fixed host and strict CSP", () => {
   assert.equal(csp.includes("http:"), false);
   assert.equal(csp.includes("https:"), false);
   assert.equal(manifest.action.default_popup, "popup.html");
-  assert.equal(manifest.name, "Pearla - A Pearl Wallet");
+  assert.equal(manifest.name, "Pearla - A Pearl HD Wallet");
   assert.equal(manifest.description.includes("单地址"), false);
   assert.equal(manifest.description.includes("测试交易"), false);
   assert.match(manifest.description, /Pearla/);
-  assert.match(manifest.description, /community-edition Pearl wallet/);
+  assert.match(manifest.description, /community-edition HD Pearl wallet/);
   assert.ok(manifest.description.length <= 132);
 });
 
@@ -144,6 +144,7 @@ test("built classic popup encrypts a seed, prepares and signs locally with GET q
     btoa,
     atob,
     AbortController,
+    DOMException,
     navigator: { locks: { request(_name, _options, work) { return work(); } } },
     setTimeout,
     clearTimeout,
@@ -233,7 +234,7 @@ test("built classic popup encrypts a seed, prepares and signs locally with GET q
   await until(() => /grain\/vB/.test(document.getElementById("feeSelected")?.textContent || "")
     && document.querySelector(".fees")?.classList.contains("is-loading") === false);
   assert.match(document.getElementById("feeSelected").textContent, /grain\/vB/);
-  assert.match(document.getElementById("fee-standard").textContent, /10/);
+  assert.match(document.getElementById("fee-standard").textContent, /30 min/);
   assert.equal(document.getElementById("sendPicks"), null);
   document.getElementById("sendTo").value = transaction.request.destination;
   document.getElementById("sendTo").dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
@@ -274,6 +275,7 @@ function bootBuiltPopup(stored) {
     btoa,
     atob,
     AbortController,
+    DOMException,
     navigator: { locks: { request(_name, _options, work) { return work(); } } },
     setTimeout,
     clearTimeout,

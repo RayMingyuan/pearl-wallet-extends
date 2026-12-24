@@ -13,6 +13,7 @@ Install from the [Chrome Web Store](https://chromewebstore.google.com/detail/pea
 - Add watch-only addresses to view a balance without holding the keys
 - Show a receive address and its QR code
 - Send on Pearl mainnet or testnet. Signing requires the password. A broadcast whose result is unknown is not sent again automatically
+- Pay a list of recipients in one batch: paste or import a CSV, review the total, then export each line with its transaction id
 - Show recent activity, and open a transaction in the public block explorer for that network
 - Show a US dollar value from a public price quote
 - In Settings, change the language, auto-lock time, network, and indexer, and view the recovery phrase or change the password

@@ -77,8 +77,8 @@
         <div class="progress"><i style="width:50%"></i></div>
         <label data-i18n="notice.lengthLabel">Recovery phrase length</label>
         <div class="choices" id="mnemonicLengthChoices" role="radiogroup" data-i18n-aria-label="notice.lengthGroup" aria-label="Recovery phrase length">
-          <button type="button" data-words="12" aria-checked="true" data-i18n="notice.words12">12 words</button>
-          <button type="button" data-words="24" aria-checked="false" data-i18n="notice.words24">24 words</button>
+          <button type="button" role="radio" data-words="12" aria-checked="true" data-i18n="notice.words12">12 words</button>
+          <button type="button" role="radio" data-words="24" aria-checked="false" data-i18n="notice.words24">24 words</button>
         </div>
         <div class="note" id="noticeNote" data-i18n="notice.note12">These 12 words are the key to your account. If you lose them they cannot be restored. Do not screenshot or share them.</div>
         <label class="check"><input type="checkbox" id="ackRisk"><span data-i18n="notice.ack">I understand they cannot be recovered for me</span></label>
@@ -194,6 +194,7 @@
             <span data-i18n="home.send">Send</span>
           </button>
         </div>
+        <button type="button" class="btn text home-batch" id="goBatch" data-i18n="home.batch">Batch pay</button>
         <p class="limit" id="sendLimit" hidden></p>
         <div class="home-activity-head">
           <h3 data-i18n="home.recentActivity">Recent activity</h3>
@@ -206,30 +207,36 @@
         <div class="head"><button type="button" class="icon" data-back="screen-home" data-i18n-aria-label="action.back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><h2 data-i18n="receive.title">Receive</h2></div>
         <div class="qr-card"><canvas id="qr-canvas" width="220" height="220"></canvas></div>
         <p class="hint bad" role="alert" id="qr-error"></p>
-        <div class="recv-label-row">
-          <p class="k" data-i18n="receive.addressLabel">Receive address</p>
-          <div class="recv-tools" id="recvTools" hidden>
-            <button type="button" class="icon" id="newRecv" data-i18n-title="receive.newAddressTitle" data-i18n-aria-label="receive.newAddressAria" title="Quick new address" aria-label="Quick new address from local cache">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-14h-7l1-6z"/></svg>
-            </button>
-            <button type="button" class="icon quiet" id="newRecvScan" data-i18n-title="receive.newAddressScanTitle" data-i18n-aria-label="receive.newAddressScanAria" title="Scan chain for unused address" aria-label="Scan chain for an unused address">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12a7 7 0 0 1 14 0M8 12a4 4 0 0 1 8 0M12 12.5v.5M4 19h16"/></svg>
-            </button>
-            <button type="button" class="icon quiet" id="pickRecv" data-i18n-title="receive.pickAddressTitle" data-i18n-aria-label="receive.pickAddressAria" title="Choose an existing address" aria-label="Choose an existing receive address">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
-            </button>
-          </div>
-        </div>
+        <p class="k" data-i18n="receive.addressLabel">Receive address</p>
         <div class="segs" id="recvAddr"></div>
-        <p class="hint" id="recvTempHint" hidden data-i18n="receive.tempHintLocal">Temporary from local cache — home still shows your first address.</p>
+        <p class="hint" id="recvTempHint" hidden data-i18n="receive.tempHintLocal">New address, for this screen only. Home still shows your first address.</p>
         <p class="hint" id="recvScanHint" hidden data-i18n="receive.scanning">Looking up an unused address…</p>
-        <button type="button" class="btn ghost" id="copyRecv" data-i18n="receive.copy">Copy address</button>
+        <button type="button" class="btn primary" id="copyRecv" data-i18n="receive.copy">Copy address</button>
+        <div class="recv-tools" id="recvTools" hidden>
+          <button type="button" class="recv-tool" id="newRecv" data-i18n-title="receive.newAddressTitle" title="Show a new receive address right away">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span data-i18n="receive.newAddress">New address</span>
+          </button>
+          <button type="button" class="recv-tool" id="newRecvScan" data-i18n-title="receive.newAddressScanTitle" title="Check the chain for an address that has never been used — slower">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M15.5 15.5 20 20"/></svg>
+            <span data-i18n="receive.newAddressScan">Find unused</span>
+          </button>
+          <button type="button" class="recv-tool" id="pickRecv" data-i18n-title="receive.pickAddressTitle" title="Choose an existing address">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+            <span data-i18n="receive.pickAddress">Choose</span>
+          </button>
+        </div>
       </section>
 
       <section class="screen send-flow" id="screen-send" hidden>
         <div class="head"><button type="button" class="icon" data-back="screen-home" data-i18n-aria-label="action.back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><h2 data-i18n="send.title">Send</h2></div>
         <div class="steps" data-i18n-aria-label="send.progress12" aria-label="Send progress 1/2"><span class="on"></span><span></span></div>
+        <div class="send-mode" role="tablist" data-i18n-aria-label="send.mode.aria" aria-label="Send mode">
+          <button type="button" id="sendModeSingle" role="tab" aria-selected="true" data-i18n="send.mode.single">One</button>
+          <button type="button" id="sendModeBatch" role="tab" aria-selected="false" data-i18n="send.mode.batch">Batch</button>
+        </div>
         <div class="send-body">
+          <div id="sendSingle">
           <div class="send-block">
             <label for="sendTo" data-i18n="send.toLabel">Recipient address</label>
             <div class="field-row send-to-row">
@@ -254,15 +261,64 @@
               <button type="button" class="btn ghost tiny amt-pct" data-pct="75">75%</button>
               <button type="button" class="btn ghost tiny amt-pct" data-pct="100" id="maxBtn" data-i18n="action.all">All</button>
             </div>
+            <p class="hint" id="maxHint" hidden data-i18n="send.maxHint">Sends everything. The network fee comes out of this amount; the next step shows what arrives.</p>
             <p class="hint bad" role="alert" id="amtError"></p>
+          </div>
+          </div>
+
+          <div id="sendBatch" hidden>
+            <button type="button" class="batch-resume" id="batchResume" hidden data-i18n="batch.resume">Export the last batch</button>
+            <div class="batch-card" id="batchCard">
+              <div class="batch-card-head">
+                <label for="batchList" data-i18n="batch.listLabel">Recipient list</label>
+                <button type="button" class="btn text tiny" id="batchImport" data-i18n="batch.import">Import file</button>
+                <input id="batchFile" type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" hidden>
+              </div>
+              <textarea id="batchList" class="batch-list" rows="4" spellcheck="false" autocomplete="off" data-i18n-placeholder="batch.placeholder" placeholder="address, amount, label" aria-describedby="batchDropHint batchModeHint"></textarea>
+              <p class="batch-drop-hint" id="batchDropHint" data-i18n="batch.dropHint">Paste a list, or drop a CSV here.</p>
+              <p class="batch-mode-hint" id="batchModeHint" hidden data-i18n="batch.modeHint.regular">Each line has its own amount. Lines with no amount are skipped.</p>
+            </div>
+            <div class="batch-mode" id="batchAmountMode">
+              <div class="batch-modes" role="tablist" data-i18n-aria-label="batch.mode.aria" aria-label="How amounts are set">
+                <button type="button" id="batchModeRegular" role="tab" aria-selected="true" data-i18n="batch.mode.regular">Per line</button>
+                <button type="button" id="batchModeFixed" role="tab" aria-selected="false" data-i18n="batch.mode.fixed">Fixed</button>
+                <button type="button" id="batchModeSplit" role="tab" aria-selected="false" data-i18n="batch.mode.split">Split</button>
+              </div>
+              <div class="batch-amount" id="batchFixedField" hidden>
+                <input id="batchEach" inputmode="decimal" autocomplete="off" data-i18n-aria-label="batch.eachLabel" aria-label="Amount per address" data-i18n-placeholder="batch.eachPlaceholder" placeholder="1">
+                <span>PEARL</span>
+              </div>
+              <div class="batch-amount" id="batchSplitField" hidden>
+                <input id="batchSplit" inputmode="decimal" autocomplete="off" data-i18n-aria-label="batch.splitLabel" aria-label="Total to split" data-i18n-placeholder="batch.splitPlaceholder" placeholder="Total">
+                <span>PEARL</span>
+              </div>
+            </div>
+            <div class="batch-stats" id="batchSummary" hidden aria-live="polite"></div>
+            <div class="batch-issues-wrap" id="batchIssuesWrap" hidden>
+              <p class="k" id="batchIssuesTitle"></p>
+              <ul class="batch-issues" id="batchIssues"></ul>
+            </div>
+            <div class="batch-callout" id="batchDupeCallout" hidden>
+              <span id="batchDupeText"></span>
+              <button type="button" class="btn ghost tiny" id="batchMergeNow" data-i18n="batch.mergeNow">Merge</button>
+            </div>
+            <details class="advanced batch-more" id="batchMore">
+              <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg><span data-i18n="batch.more">Format</span></summary>
+              <p class="hint" id="batchFormat" data-i18n="batch.hint">Comma, semicolon, or tab. A header row and # comments are fine. Save spreadsheets as CSV UTF-8.</p>
+              <label class="check-row" for="batchMerge">
+                <input id="batchMerge" type="checkbox">
+                <span data-i18n="batch.merge">Merge duplicate addresses</span>
+              </label>
+              <button type="button" class="btn text tiny" id="batchTemplate" data-i18n="batch.template">Copy template</button>
+            </details>
           </div>
 
           <div class="send-block send-block-fee">
             <p class="k send-fee-label" data-i18n="send.networkFee">Network fee</p>
-            <div class="fees fees-compact">
-              <button type="button" class="fee" id="fee-slow" data-fee="slow"><b data-i18n="send.fee.slow">Slow</b><small data-i18n="send.fee.etaSlow">~25 blocks</small></button>
-              <button type="button" class="fee" id="fee-standard" data-fee="standard"><b data-i18n="send.fee.standard">Standard</b><small data-i18n="send.fee.etaStandard">~10 blocks</small></button>
-              <button type="button" class="fee" id="fee-fast" data-fee="fast" aria-checked="true"><b data-i18n="send.fee.fast">Fast</b><small data-i18n="send.fee.etaFast">~1 block</small></button>
+            <div class="fees fees-compact" role="radiogroup" data-i18n-aria-label="send.networkFee" aria-label="Network fee">
+              <button type="button" role="radio" class="fee" id="fee-slow" data-fee="slow" aria-checked="false"><b data-i18n="send.fee.slow">Slow</b><small data-i18n="send.fee.etaSlow">~80 min</small></button>
+              <button type="button" role="radio" class="fee" id="fee-standard" data-fee="standard" aria-checked="false"><b data-i18n="send.fee.standard">Standard</b><small data-i18n="send.fee.etaStandard">~30 min</small></button>
+              <button type="button" role="radio" class="fee" id="fee-fast" data-fee="fast" aria-checked="true"><b data-i18n="send.fee.fast">Fast</b><small data-i18n="send.fee.etaFast">~3 min</small></button>
             </div>
             <p class="fee-selected" id="feeSelected" aria-live="polite"></p>
             <p class="sub fee-note" id="feeNote"></p>
@@ -278,8 +334,8 @@
         </div>
         <div class="send-foot">
           <div class="send-actions">
-            <button type="button" class="btn ghost" id="toConfirm" disabled data-i18n="action.review">Review</button>
-            <button type="button" class="btn primary" id="sendDirect" disabled data-i18n="action.sendDirect">Send now</button>
+            <button type="button" class="btn ghost" id="sendDirect" disabled data-i18n="action.sendDirect">Send now</button>
+            <button type="button" class="btn primary" id="toConfirm" disabled data-i18n="action.review">Review</button>
           </div>
         </div>
       </section>
@@ -295,7 +351,7 @@
             <div class="sum"><span data-i18n="confirm.fee">Network fee</span><b id="confirmFee"></b></div>
             <div class="sum total"><span data-i18n="confirm.total">Total debit</span><b id="confirmTotal"></b></div>
             <details class="confirm-more">
-              <summary data-i18n="confirm.changeDetails">Change details (usually ignorable)</summary>
+              <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg><span data-i18n="confirm.changeDetails">Change details (usually ignorable)</span></summary>
               <p class="k" data-i18n="confirm.changeAddress">Change address</p>
               <div class="segs" id="confirmChange"></div>
               <div class="sum"><span data-i18n="confirm.changeAmount">Change</span><b id="confirmChangeAmt"></b></div>
@@ -304,6 +360,43 @@
         </div>
         <div class="send-foot">
           <button type="button" class="btn primary" id="confirmSend" data-i18n="confirm.signSend">Sign and send</button>
+        </div>
+      </section>
+
+      <section class="screen send-flow" id="screen-batch-review" hidden>
+        <div class="head"><button type="button" class="icon" data-back="screen-send" data-i18n-aria-label="action.back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><h2 data-i18n="batch.reviewTitle">Review batch</h2></div>
+        <div class="steps" data-i18n-aria-label="send.progress22" aria-label="Send progress 2/2"><span class="on"></span><span class="on"></span></div>
+        <div class="send-body">
+          <div id="batchReviewSummary"></div>
+          <div class="batch-scroll" id="batchReviewList"></div>
+          <label class="check-row" id="batchLargeRow" for="batchLargeAck" hidden>
+            <input id="batchLargeAck" type="checkbox">
+            <span data-i18n="batch.ackLarge">I checked the unusually large amounts</span>
+          </label>
+          <label class="check-row" id="batchReplayRow" for="batchReplayAck" hidden>
+            <input id="batchReplayAck" type="checkbox">
+            <span id="batchReplayText" data-i18n="batch.ackReplay">Pay these again anyway</span>
+          </label>
+        </div>
+        <div class="send-foot">
+          <button type="button" class="btn primary" id="batchReviewSend" data-i18n="confirm.signSend">Sign and send</button>
+        </div>
+      </section>
+
+      <section class="screen send-flow" id="screen-batch-result" hidden>
+        <div class="head"><button type="button" class="icon" data-back="screen-home" data-i18n-aria-label="action.back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><h2 data-i18n="batch.resultTitle">Batch result</h2></div>
+        <div class="send-body">
+          <p class="batch-summary" id="batchResultSummary" aria-live="polite"></p>
+          <p class="hint warn" id="batchUnknownHint" hidden data-i18n="batch.unknownHint">A transaction was submitted but the result is unclear. Look it up before paying those lines again.</p>
+          <div class="batch-scroll" id="batchResultList"></div>
+        </div>
+        <div class="send-foot batch-foot">
+          <button type="button" class="btn primary" id="batchExport" data-i18n="batch.export">Export CSV</button>
+          <div class="batch-foot-row">
+            <button type="button" class="btn ghost tiny" id="batchCopyUnpaid" data-i18n="batch.copyUnpaid">Copy unpaid lines</button>
+            <button type="button" class="btn ghost tiny" id="batchPayUnpaid" data-i18n="batch.payUnpaid">Pay unpaid lines</button>
+          </div>
+          <button type="button" class="btn text" id="batchResultHome" data-i18n="status.backHome">Back to home</button>
         </div>
       </section>
 
@@ -487,22 +580,22 @@
         <div class="head"><button type="button" class="icon" data-back="screen-settings" data-i18n-aria-label="action.back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><h2 data-i18n="idle.title">Auto-lock</h2></div>
         <p class="sub" data-i18n="idle.sub">Lock after a period of inactivity. Tap a choice to save; takes effect next time you open the wallet.</p>
 
-        <div class="net-list" id="idlePresetList" role="radiogroup" data-i18n-aria-label="idle.durationGroup" aria-label="Lock duration">
-          <button type="button" class="net-option" data-idle="1" aria-checked="false">
+        <div class="net-list" id="idlePresetList" role="radiogroup" aria-owns="idleCustomSummary" data-i18n-aria-label="idle.durationGroup" aria-label="Lock duration">
+          <button type="button" role="radio" class="net-option" data-idle="1" aria-checked="false">
             <span class="net-option-main">
               <b data-i18n="idle.min1">1 minute</b>
               <small data-i18n="idle.min1Hint">Lock even for short breaks</small>
             </span>
             <span class="net-option-mark" aria-hidden="true"></span>
           </button>
-          <button type="button" class="net-option" data-idle="5" aria-checked="true">
+          <button type="button" role="radio" class="net-option" data-idle="5" aria-checked="true">
             <span class="net-option-main">
               <b data-i18n="idle.min5">5 minutes</b>
               <small data-i18n="idle.min5Hint">Default</small>
             </span>
             <span class="net-option-mark" aria-hidden="true"></span>
           </button>
-          <button type="button" class="net-option" data-idle="15" aria-checked="false">
+          <button type="button" role="radio" class="net-option" data-idle="15" aria-checked="false">
             <span class="net-option-main">
               <b data-i18n="idle.min15">15 minutes</b>
               <small data-i18n="idle.min15Hint">Longer session</small>
@@ -512,7 +605,7 @@
         </div>
 
         <h3 class="net-section-title" data-i18n="idle.customSection">Custom</h3>
-        <button type="button" class="net-option" id="idleCustomSummary" data-idle-custom="1" aria-checked="false" hidden>
+        <button type="button" role="radio" class="net-option" id="idleCustomSummary" data-idle-custom="1" aria-checked="false" hidden>
           <span class="net-option-main">
             <b id="idleCustomTitle" data-i18n="idle.customTitle">Custom duration</b>
             <small id="idleCustomHost"></small>
@@ -534,15 +627,15 @@
         <div class="head"><button type="button" class="icon" data-back="screen-settings" data-i18n-aria-label="action.back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6.5 9 12l5.5 5.5"/></svg></button><h2 data-i18n="network.title">Network</h2></div>
         <p class="sub" data-i18n="network.sub">Tap to switch. Mainnet and testnet addresses differ; custom indexers need an address network before saving.</p>
 
-        <div class="net-list" id="netPresetList" role="radiogroup" data-i18n-aria-label="network.presetGroup" aria-label="Preset networks">
-          <button type="button" class="net-option" data-profile="mainnet" aria-checked="true">
+        <div class="net-list" id="netPresetList" role="radiogroup" aria-owns="netCustomSummary" data-i18n-aria-label="network.presetGroup" aria-label="Preset networks">
+          <button type="button" role="radio" class="net-option" data-profile="mainnet" aria-checked="true">
             <span class="net-option-main">
               <b data-i18n="net.mainnet">Mainnet</b>
               <small>blockbook.pearlresearch.ai</small>
             </span>
             <span class="net-option-mark" aria-hidden="true"></span>
           </button>
-          <button type="button" class="net-option" data-profile="testnet" aria-checked="false">
+          <button type="button" role="radio" class="net-option" data-profile="testnet" aria-checked="false">
             <span class="net-option-main">
               <b data-i18n="net.testnet">Testnet</b>
               <small>blockbook.testnet2.pearlnetwork.net</small>
@@ -552,7 +645,7 @@
         </div>
 
         <h3 class="net-section-title" data-i18n="network.customSection">Custom</h3>
-        <button type="button" class="net-option" id="netCustomSummary" data-profile="custom" aria-checked="false" hidden>
+        <button type="button" role="radio" class="net-option" id="netCustomSummary" data-profile="custom" aria-checked="false" hidden>
           <span class="net-option-main">
             <b id="netCustomTitle" data-i18n="network.customTitle">Custom network</b>
             <small id="netCustomHost"></small>
@@ -564,13 +657,13 @@
         <div class="net-custom-panel" id="netCustomFields" hidden>
           <label data-i18n="network.addrNetworkLabel">Address network</label>
           <div class="choices" id="netCustomChainChoices" role="radiogroup" data-i18n-aria-label="network.addrNetworkGroup" aria-label="Custom address network">
-            <button type="button" data-net="Pearl mainnet" aria-checked="true" data-i18n="net.mainnet">Mainnet</button>
-            <button type="button" data-net="Pearl testnet" aria-checked="false" data-i18n="net.testnet">Testnet</button>
+            <button type="button" role="radio" data-net="Pearl mainnet" aria-checked="true" data-i18n="net.mainnet">Mainnet</button>
+            <button type="button" role="radio" data-net="Pearl testnet" aria-checked="false" data-i18n="net.testnet">Testnet</button>
           </div>
           <label data-i18n="network.schemeLabel">Protocol</label>
           <div class="choices" id="netSchemeChoices" role="radiogroup" data-i18n-aria-label="network.schemeGroup" aria-label="Protocol">
-            <button type="button" data-scheme="https" aria-checked="true">https</button>
-            <button type="button" data-scheme="http" aria-checked="false">http</button>
+            <button type="button" role="radio" data-scheme="https" aria-checked="true">https</button>
+            <button type="button" role="radio" data-scheme="http" aria-checked="false">http</button>
           </div>
           <p class="hint" id="netHttpHint" hidden></p>
           <label for="netHost" data-i18n="network.hostLabel">Host</label>
@@ -695,9 +788,9 @@
         <p class="hint" id="accountSheetHint" data-i18n="accounts.addHint">“Add account” derives another under the same phrase without replacing wallets. “Watch-only” tracks one address; balance excludes change and other addresses.</p>
       </div>
     </dialog>
-    <div class="sheet-screen" id="screen-add-account" hidden>
+    <div class="sheet-screen" id="screen-add-account" role="dialog" aria-modal="true" aria-labelledby="addAccountTitle" hidden>
       <div class="sheet-card">
-        <div class="head"><button type="button" class="icon" id="closeAddAccount" data-i18n-aria-label="action.close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button><h2 data-i18n="addAccount.title">Add account</h2></div>
+        <div class="head"><button type="button" class="icon" id="closeAddAccount" data-i18n-aria-label="action.close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button><h2 id="addAccountTitle" data-i18n="addAccount.title">Add account</h2></div>
         <p class="sub" id="addAccountWarn" data-i18n="addAccount.warn">The previous account has no on-chain activity yet. You can still add one, but if the new account never receives funds, recovery elsewhere may not find this empty account; it remains in the local list.</p>
         <div class="field-row sheet-actions">
           <button type="button" class="btn ghost" id="cancelAddAccount" data-i18n="action.cancel">Cancel</button>
@@ -705,9 +798,17 @@
         </div>
       </div>
     </div>
-    <div class="sheet-screen" id="screen-unlock" hidden>
+    <div class="sheet-screen" id="screen-unlock" role="dialog" aria-modal="true" aria-labelledby="unlockTitle" hidden>
       <div class="sheet-card">
-        <div class="head"><button type="button" class="icon" id="closeUnlock" data-i18n-aria-label="action.close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button><h2 data-i18n="unlock.title">Enter password</h2></div>
+        <div class="head"><button type="button" class="icon" id="closeUnlock" data-i18n-aria-label="action.close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button><h2 id="unlockTitle" data-i18n="unlock.title">Enter password</h2></div>
+        <div class="summary unlock-summary" id="unlockSummary" hidden>
+          <p class="k" id="unlockTo"></p>
+          <div class="segs" id="unlockAddr"></div>
+          <div class="sum"><span id="unlockAmountLabel"></span><b id="unlockAmount"></b></div>
+          <div class="sum"><span data-i18n="confirm.fee">Network fee</span><b id="unlockFee"></b></div>
+          <div class="sum total"><span data-i18n="confirm.total">Total debit</span><b id="unlockTotal"></b></div>
+        </div>
+        <div id="unlockPwBlock">
         <label for="unlockPw" data-i18n="unlock.password">Password</label>
         <input id="unlockPw" type="password" autocomplete="current-password" data-i18n-placeholder="unlock.placeholder" placeholder="Password">
         <label class="check-row send-auth-row" for="sendAuthRemember">
@@ -715,26 +816,27 @@
           <span data-i18n="unlock.sendAuthRemember">Skip password for upcoming sends</span>
         </label>
         <div class="send-auth-mins" id="sendAuthMins" hidden role="radiogroup" data-i18n-aria-label="unlock.sendAuthMinsGroup" aria-label="Skip-password duration">
-          <button type="button" class="btn ghost tiny send-auth-min" data-preset="5" data-mins="5" aria-checked="true">5</button>
-          <button type="button" class="btn ghost tiny send-auth-min" data-preset="15" data-mins="15" aria-checked="false">15</button>
-          <button type="button" class="btn ghost tiny send-auth-min" data-preset="30" data-mins="30" aria-checked="false">30</button>
+          <button type="button" role="radio" class="btn ghost tiny send-auth-min" data-preset="5" data-mins="5" aria-checked="true">5</button>
+          <button type="button" role="radio" class="btn ghost tiny send-auth-min" data-preset="15" data-mins="15" aria-checked="false">15</button>
+          <button type="button" role="radio" class="btn ghost tiny send-auth-min" data-preset="30" data-mins="30" aria-checked="false">30</button>
+        </div>
         </div>
         <p class="hint bad" role="alert" id="unlockError"></p>
         <button type="button" class="btn primary" id="signBtn" data-i18n="unlock.signSend">Sign and send</button>
       </div>
     </div>
-    <div class="sheet-screen" id="screen-account-pw" hidden>
+    <div class="sheet-screen" id="screen-account-pw" role="dialog" aria-modal="true" aria-labelledby="accountPwTitle" hidden>
       <div class="sheet-card">
-        <div class="head"><button type="button" class="icon" id="closeAccountPw" data-i18n-aria-label="action.close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button><h2 data-i18n="accountPw.title">Enter password</h2></div>
+        <div class="head"><button type="button" class="icon" id="closeAccountPw" data-i18n-aria-label="action.close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button><h2 id="accountPwTitle" data-i18n="accountPw.title">Enter password</h2></div>
         <label for="sheetPw" data-i18n="accountPw.password">Password</label>
         <input id="sheetPw" type="password" autocomplete="current-password" data-i18n-placeholder="accountPw.placeholder" placeholder="Unlock password">
         <p class="hint bad" role="alert" id="sheetPwError"></p>
         <button type="button" class="btn primary" id="sheetPwNext" data-i18n="action.continue">Continue</button>
       </div>
     </div>
-    <div class="sheet-screen" id="screen-remove" hidden>
+    <div class="sheet-screen" id="screen-remove" role="dialog" aria-modal="true" aria-labelledby="removeTitle" hidden>
       <div class="sheet-card">
-        <div class="head"><button type="button" class="icon" id="closeRemove" data-i18n-aria-label="action.close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button><h2 data-i18n="settings.removeTitle">Delete current wallet</h2></div>
+        <div class="head"><button type="button" class="icon" id="closeRemove" data-i18n-aria-label="action.close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button><h2 id="removeTitle" data-i18n="settings.removeTitle">Delete current wallet</h2></div>
         <p class="sub" data-i18n="settings.removeWarn">This removes the encrypted wallet from this browser. It cannot be undone. You will need your recovery phrase to restore it.</p>
         <label for="removePw" data-i18n="settings.removePassword">Password</label>
         <input id="removePw" type="password" autocomplete="current-password" data-i18n-placeholder="lock.placeholder" placeholder="Enter password">

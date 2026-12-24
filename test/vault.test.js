@@ -13,6 +13,12 @@ function errLike(pattern) {
 
 const fixture = JSON.parse(readFileSync(new URL("../src/pearl-v1.5.5.json", import.meta.url)));
 const password = "public-test-password-123";
+// Tests may leave a vault unlocked. Its idle timer must not keep the process alive for five minutes.
+function schedule(work, ms) {
+  const timer = setTimeout(work, ms);
+  timer.unref();
+  return timer;
+}
 function harness(options = {}) {
   const records = [];
   let record = null;
@@ -22,7 +28,7 @@ function harness(options = {}) {
     async removeVault() { record = null; },
   };
   const locks = { request(_name, _options, work) { return work(); } };
-  return { storage, records, locks, mutate(work) { work(record); }, vault: createVault({ storage, locks, ...options }) };
+  return { storage, records, locks, mutate(work) { work(record); }, vault: createVault({ storage, locks, schedule, ...options }) };
 }
 
 test("vault persists only authenticated ciphertext, reopens locked and unlocks original address", async () => {
@@ -33,7 +39,7 @@ test("vault persists only authenticated ciphertext, reopens locked and unlocks o
   const stored = JSON.stringify(h.records);
   for (const secret of [fixture.seedHex, password, "privateKey", "mnemonic"]) assert.equal(stored.includes(secret), false);
   assert.deepEqual(Object.keys(h.records[0]).sort(), ["ciphertext", "iterations", "iv", "kdf", "salt", "version"]);
-  const reopened = createVault({ storage: h.storage, locks: h.locks });
+  const reopened = createVault({ storage: h.storage, locks: h.locks, schedule });
   await reopened.init();
   assert.equal(reopened.status.unlocked, false);
   assert.throws(() => reopened.address(), errLike(/Unlock/));
@@ -138,8 +144,8 @@ test("Web Locks serialize simultaneous creation and prevent overwriting the firs
   const locks = { request(_name, _options, work) {
     const result = queue.then(work); queue = result.catch(() => {}); return result;
   } };
-  const first = createVault({ storage: h.storage, locks });
-  const second = createVault({ storage: h.storage, locks });
+  const first = createVault({ storage: h.storage, locks, schedule });
+  const second = createVault({ storage: h.storage, locks, schedule });
   await first.init(); await second.init();
   const results = await Promise.allSettled([
     first.save("hex", fixture.seedHex, password),

@@ -80,7 +80,7 @@ test("MAX deducts fees, unconfirmed and immature coinbase cannot be selected", (
   assert.equal(draft.change, "0");
   const mature = buildDraft({ ...request, amount: "MAX", utxos: [syntheticUtxo(800000, { coinbase: true, confirmations: 100 })] });
   assert.equal(mature.inputs.length, 1);
-  assert.throws(() => buildDraft({ ...request, utxos: [utxos[2], utxos[3]] }), errLike(/confirmed.*UTXO/i));
+  assert.throws(() => buildDraft({ ...request, utxos: [utxos[2], utxos[3]] }), errLike(/no confirmed balance/i));
 });
 
 test("UTXO validation rejects duplicate outpoints, forged amounts/scripts/txids and malformed raw data", () => {

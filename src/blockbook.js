@@ -1,4 +1,4 @@
-import { err } from "./i18n.js";
+import { err, packMessage } from "./i18n.js";
 import { bindDeadline } from "./abort-deadline.js";
 import { parseSignedGrain, parseUnsignedGrain } from "./amount.js";
 import { interpretTransactions } from "./activity.js";
@@ -17,11 +17,11 @@ export class BlockbookError extends Error {
 }
 
 function failureMessage(kind, status) {
-  if (kind === "network") return "连不上索引节点";
-  if (kind === "parse") return "索引节点没有返回 JSON";
-  if (kind === "rejected") return "索引节点拒绝了这个地址";
-  if (kind === "shape") return "索引节点的余额字段无法读取";
-  return `索引节点返回 HTTP ${status}`;
+  if (kind === "network") return packMessage("err.indexer.network");
+  if (kind === "parse") return packMessage("err.indexer.notJson");
+  if (kind === "rejected") return packMessage("err.indexer.addressRejected");
+  if (kind === "shape") return packMessage("err.indexer.balanceShape");
+  return packMessage("err.indexer.http", { status });
 }
 
 async function readJson(response) {
