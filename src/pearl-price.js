@@ -54,10 +54,10 @@ function formatUsdMicros(micros) {
   const step = 10n ** BigInt(8 - decimals);
   abs = (abs + step / 2n) / step;
   const base = 10n ** BigInt(decimals);
-  const whole = abs / base;
+  const whole = (abs / base).toString().replace(/\B(?=(\d{3})+$)/g, ",");
   const frac = abs % base;
   const body = decimals === 0
-    ? whole.toString()
+    ? whole
     : `${whole}.${frac.toString().padStart(decimals, "0")}`;
   return `${negative ? "-" : ""}$${body}`;
 }

@@ -72,3 +72,9 @@ test("fetchPearlUsdSpot uses Coinbase Exchange when available", async () => {
   assert.equal(spot.amount, "1.559");
   assert.equal(formatUsdTotal(100_000_000n, spot), "≈ $1.56");
 });
+
+test("dollar amounts group thousands", () => {
+  assert.equal(formatUsdTotal(123_456_700_000_000n, "1"), "≈ $1,234,567.00");
+  assert.equal(formatUsdTotal(99_900_000_000n, "1"), "≈ $999.00");
+  assert.equal(formatUsdSpot("12345.6"), "$12,345.60");
+});

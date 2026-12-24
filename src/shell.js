@@ -224,10 +224,30 @@ export function mountShell(document, {
   function readAddress(address) {
     return fetchAddress(address, { signal: reads.signal });
   }
-  function setPageInert(on) {
+  const SHEETS = ["screen-add-account", "screen-unlock", "screen-account-pw", "screen-remove"];
+  let sheetOpener = null;
+  /** The page behind a sheet or drawer must not take focus or clicks. */
+  function syncPageInert() {
+    const on = SHEETS.some((id) => !q(id).hidden) || !q("accountScrim").hidden || !q("recvPickScrim").hidden;
     for (const id of ["topBar", "bottomNav"]) q(id).inert = on;
     const body = document.querySelector(".wallet > .body");
     if (body) body.inert = on;
+  }
+  function openSheet(id, focusId) {
+    // Read the opener before the page turns inert, because that drops its focus.
+    if (q(id).hidden) sheetOpener = document.activeElement || null;
+    q(id).hidden = false;
+    syncPageInert();
+    try { q(focusId).focus(); } catch { /* The test environment may have no focus. */ }
+  }
+  function closeSheet(id, { restoreFocus = true } = {}) {
+    if (q(id).hidden) return;
+    q(id).hidden = true;
+    syncPageInert();
+    const opener = sheetOpener;
+    sheetOpener = null;
+    if (!restoreFocus) return;
+    try { opener?.focus?.(); } catch { /* The opener may be gone. */ }
   }
   const INDEX_FRESH_MS = 60_000;
   const state = {
@@ -235,6 +255,7 @@ export function mountShell(document, {
     rates: { slow: 1, standard: 10, fast: 100 }, feeFallback: false, feeNote: "", custom: false, draft: null, txid: "",
     updatePendingVersion: "",
     book: { current: "d0", items: [] }, hidden: false, busy: false, balance: null,
+    homeFailed: null, // The error that left the balance unknown, or null.
     rows: [], activityError: "", pendingAdd: "", pendingWatch: "", idleMin: 5,
     cursorBuckets: {},
     savedBook: { current: "d0", items: [] },
@@ -293,9 +314,7 @@ export function mountShell(document, {
     if (id === "screen-welcome" && vault.status.exists && !vault.status.unlocked) id = "screen-lock";
     state.screen = id;
     for (const screen of screens) screen.hidden = screen.id !== id;
-    q("screen-unlock").hidden = true;
-    q("screen-account-pw").hidden = true;
-    q("screen-remove").hidden = true;
+    for (const sheetId of ["screen-unlock", "screen-account-pw", "screen-remove"]) closeSheet(sheetId, { restoreFocus: false });
     const showTop = id === "screen-home" || id === "screen-activity" || id === "screen-settings";
     q("topBar").hidden = !showTop;
     q("bottomNav").hidden = !["screen-home", "screen-activity", "screen-settings", "screen-receive"].includes(id);
@@ -330,14 +349,14 @@ export function mountShell(document, {
         q("accountScrim").hidden = true;
       } else {
         q("accountScrim").hidden = false;
-        setPageInert(true);
+        syncPageInert();
       }
       return;
     }
     if (modal && dialog.open) dialog.close();
     dialog.hidden = true;
     q("accountScrim").hidden = true;
-    setPageInert(false);
+    syncPageInert();
   }
   function pickSheet(open) {
     const dialog = q("recvPickSheet");
@@ -351,14 +370,14 @@ export function mountShell(document, {
         q("recvPickScrim").hidden = true;
       } else {
         q("recvPickScrim").hidden = false;
-        setPageInert(true);
+        syncPageInert();
       }
       return;
     }
     if (modal && dialog.open) dialog.close();
     dialog.hidden = true;
     q("recvPickScrim").hidden = true;
-    if (q("accountSheet").hidden) setPageInert(false);
+    syncPageInert();
   }
 
   function toast(message) {
@@ -1018,6 +1037,8 @@ export function mountShell(document, {
     }
   }
   function syncSendCompose() {
+    q("maxHint").hidden = state.sendMax !== true;
+    q("sendAmount").classList.toggle("is-long", q("sendAmount").value.length > 13);
     if (state.sendMode === "batch") {
       const ok = batchFlow ? batchFlow.ready() : false;
       q("toConfirm").disabled = !ok;
@@ -1279,6 +1300,26 @@ export function mountShell(document, {
 
   function renderActivity(target, rows, back) {
     target.replaceChildren();
+    if (!rows.length && state.homeFailed && state.balance == null) {
+      const onActivity = target.id === "activityList";
+      const message = speak(state.homeFailed) || t("error.queryFailed");
+      statusLine(
+        target,
+        onActivity ? message : t("home.status.queryFailNotZero", { message }),
+        { label: t("action.retry"), onClick: () => { void (onActivity ? openActivity() : openHome()); } },
+        onActivity ? { title: t("activity.empty.failedTitle") } : {},
+      );
+      return;
+    }
+    if (!rows.length && (state.balance == null || homeBalancePending)) {
+      const box = document.createElement("div");
+      box.className = "activity-skel";
+      box.setAttribute("role", "status");
+      box.setAttribute("aria-label", t("activity.loading"));
+      for (let i = 0; i < 3; i += 1) box.append(document.createElement("i"));
+      target.append(box);
+      return;
+    }
     if (!rows.length) {
       const failed = state.activityError && state.activityError !== ACTIVITY_DATA_MISSING;
       const onActivity = target.id === "activityList";
@@ -1333,6 +1374,12 @@ export function mountShell(document, {
       }
       return;
     }
+    if (state.homeFailed && state.balance == null) {
+      el.hidden = false;
+      el.textContent = t("home.fiat.unknown");
+      paintSpot("hide");
+      return;
+    }
     if (waiting) {
       el.hidden = false;
       el.textContent = t("home.fiat.loading");
@@ -1366,8 +1413,15 @@ export function mountShell(document, {
       eyeOff.hidden = !state.hidden;
     }
     const el = q("homeBalance");
+    el.classList.remove("is-long", "is-xlong");
     if (state.hidden) {
       el.textContent = "••••";
+      el.classList.remove("skel");
+      paintFiat();
+      return;
+    }
+    if (state.homeFailed && state.balance == null) {
+      el.textContent = t("home.balance.unknown");
       el.classList.remove("skel");
       paintFiat();
       return;
@@ -1380,7 +1434,10 @@ export function mountShell(document, {
     }
     el.classList.remove("skel");
     // Home uses full PEARL precision (8 decimals), matching the desktop wallet.
-    el.textContent = pretty(state.balance);
+    const text = pretty(state.balance);
+    el.textContent = text;
+    if (text.length > 19) el.classList.add("is-xlong");
+    else if (text.length > 16) el.classList.add("is-long");
     paintFiat();
   }
   const PRICE_FRESH_MS = 60_000;
@@ -1829,7 +1886,17 @@ export function mountShell(document, {
     startHomeWarm();
   }
 
+  /** Home and activity show balances and history, so a locked vault always goes back to the lock screen. */
+  function redirectIfLocked() {
+    if (!vault.status.exists || vault.status.unlocked) return false;
+    // The user chose to leave the remembered page. Do not reopen it after the password.
+    void forgetDraft();
+    setLockHint("");
+    show("screen-lock");
+    return true;
+  }
   async function openHome() {
+    if (redirectIfLocked()) return;
     beginReads();
     const generation = readGeneration;
     try { await settleSpendLocks(); } catch { /* Pin settle must not block the home paint. */ }
@@ -1861,6 +1928,7 @@ export function mountShell(document, {
     }
     if (!item.address) {
       state.balance = null;
+      state.homeFailed = null;
       state.rows = [];
       paintBalance();
       q("switchAddr").textContent = "";
@@ -1878,6 +1946,7 @@ export function mountShell(document, {
       });
       q("homeBalance").classList.remove("skel");
       q("homeBalance").textContent = state.hidden ? "••••" : t("home.balance.unknown");
+      q("homeFiat").textContent = t("home.fiat.unknown");
       return;
     }
     // Home chip is always the first receive address (0/0), never a temporary receive-page address.
@@ -1901,6 +1970,7 @@ export function mountShell(document, {
     if (derivedRefresh || (homeWarm && !warmStillMatches(item))) dropHomeWarm();
     // A derived wallet still has a gap scan ahead. Do not treat a missing cache as a real total.
     homeBalancePending = !hasCache && derivedRefresh;
+    state.homeFailed = null;
     if (hasCache) applyHomeCache(cached);
     else {
       state.balance = null;
@@ -1971,28 +2041,28 @@ export function mountShell(document, {
       if (homeBalancePending && state.balance != null) {
         homeBalancePending = false;
         paintBalance();
+        renderActivity(q("homeTx"), (state.rows || []).slice(0, 4), "screen-home");
       }
       if (hasCache || state.balance != null) {
         toast(speak(error) || t("toast.refreshFailBalance"));
         return;
       }
-      q("homeBalance").classList.remove("skel");
-      q("homeBalance").textContent = state.hidden ? "••••" : t("home.balance.unknown");
-      paintFiat();
-      statusLine(q("homeTx"), t("home.status.queryFailNotZero", { message: speak(error) || t("error.queryFailed") }), {
-        label: t("action.retry"),
-        onClick: () => { openHome(); },
-      });
+      homeBalancePending = false;
+      state.homeFailed = error || new Error(t("error.queryFailed"));
+      paintBalance();
+      renderActivity(q("homeTx"), [], "screen-home");
     }
   }
 
   async function openActivity() {
+    if (redirectIfLocked()) return;
     const item = currentItem();
     show("screen-activity");
     if (!item?.address) {
       statusLine(q("activityList"), t("home.noAddressList"));
       return;
     }
+    state.homeFailed = null;
     renderActivity(q("activityList"), state.rows || [], "screen-activity");
     beginReads();
     const generation = readGeneration;
@@ -2011,10 +2081,17 @@ export function mountShell(document, {
         toast(speak(error) || t("toast.activityRefreshFail"));
         return;
       }
-      statusLine(q("activityList"), `${speak(error) || t("error.queryFailed")}`, {
+      if (state.balance == null) {
+        homeBalancePending = false;
+        state.homeFailed = error || new Error(t("error.queryFailed"));
+        paintBalance();
+        renderActivity(q("activityList"), [], "screen-activity");
+        return;
+      }
+      statusLine(q("activityList"), speak(error) || t("error.queryFailed"), {
         label: t("action.retry"),
         onClick: () => { openActivity(); },
-      });
+      }, { title: t("activity.empty.failedTitle") });
     }
   }
 
@@ -2046,7 +2123,7 @@ export function mountShell(document, {
     sheet(false);
     q("sheetPw").value = "";
     note("sheetPwError", "");
-    q("screen-account-pw").hidden = false;
+    openSheet("screen-account-pw", "sheetPw");
   }
 
   // Sensitive actions go through here: verify the password when already unlocked, otherwise unlock. Do not treat "already unlocked" as a wrong password.
@@ -2108,10 +2185,10 @@ export function mountShell(document, {
     return false;
   }
   function showAddAccountWarn() {
-    q("screen-add-account").hidden = false;
+    openSheet("screen-add-account", "cancelAddAccount");
   }
   function hideAddAccountWarn() {
-    q("screen-add-account").hidden = true;
+    closeSheet("screen-add-account");
   }
   async function beginDerived({ skipWarn = false } = {}) {
     if (!skipWarn && await previousAccountsLackHistory()) {
@@ -2693,15 +2770,20 @@ export function mountShell(document, {
   q("accountSheet").addEventListener("close", () => {
     q("accountSheet").hidden = true;
     q("accountScrim").hidden = true;
-    setPageInert(false);
+    syncPageInert();
   });
   q("accountSheet").addEventListener("click", (event) => {
     if (event.target === q("accountSheet")) sheet(false);
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    if (!q("screen-add-account").hidden) {
-      hideAddAccountWarn();
+    const openId = SHEETS.find((id) => !q(id).hidden);
+    if (openId) {
+      // Chrome closes the whole popup on Escape unless the page handles it.
+      event.preventDefault();
+      if (state.busy) return;
+      if (openId === "screen-remove") closeRemoveSheet();
+      else closeSheet(openId);
       return;
     }
     if (!q("recvPickSheet").hidden) {
@@ -2710,12 +2792,22 @@ export function mountShell(document, {
     }
     if (!q("accountSheet").hidden) sheet(false);
   });
+  // Arrow keys move between options without choosing one: some choices save or ask for permission at once.
+  document.addEventListener("keydown", (event) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    const current = step && event.target?.closest?.('[role="radio"]');
+    const group = current?.closest('[role="radiogroup"]');
+    if (!group) return;
+    const options = [...group.querySelectorAll('[role="radio"]')].filter((item) => !item.disabled && !item.hidden);
+    event.preventDefault();
+    options[(options.indexOf(current) + step + options.length) % options.length]?.focus();
+  });
   q("closeRecvPick").addEventListener("click", () => pickSheet(false));
   q("recvPickScrim").addEventListener("click", () => pickSheet(false));
   q("recvPickSheet").addEventListener("close", () => {
     q("recvPickSheet").hidden = true;
     q("recvPickScrim").hidden = true;
-    if (q("accountSheet").hidden) setPageInert(false);
+    syncPageInert();
   });
   q("recvPickSheet").addEventListener("click", (event) => {
     if (event.target === q("recvPickSheet")) pickSheet(false);
@@ -2754,7 +2846,7 @@ export function mountShell(document, {
       q("confirmAddAccount").dataset.busy = "";
     }
   });
-  q("closeAccountPw").addEventListener("click", () => { q("screen-account-pw").hidden = true; });
+  q("closeAccountPw").addEventListener("click", () => closeSheet("screen-account-pw"));
   q("sheetPwNext").addEventListener("click", async () => {
     const password = q("sheetPw").value;
     try {
@@ -2762,7 +2854,7 @@ export function mountShell(document, {
       state.password = password;
       q("sheetPw").value = "";
       note("sheetPwError", "");
-      q("screen-account-pw").hidden = true;
+      closeSheet("screen-account-pw");
       if (state.pendingAdd === "derived") await beginDerived();
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
@@ -3806,13 +3898,14 @@ export function mountShell(document, {
         batchFlow.showReview();
         return;
       }
-      await requestSendAuth();
+      await requestSendAuth({ reviewed: false });
       return;
     }
     if (!(await prepareSendDraft())) return;
-    await requestSendAuth();
+    await requestSendAuth({ reviewed: false });
   });
   const SEND_AUTH_PRESETS = [5, 15, 30];
+  let unlockWithGrace = false;
   function paintSendAuthOptions() {
     const remember = q("sendAuthRemember");
     const minsBox = q("sendAuthMins");
@@ -3834,27 +3927,54 @@ export function mountShell(document, {
     const raw = Number(q("sendAuthMins")?.querySelector("[aria-checked='true']")?.dataset?.mins);
     return SEND_AUTH_PRESETS.includes(raw) ? raw : 5;
   }
-  function openUnlockForSend() {
-    note("unlockError", "");
+  /** The sheet is the last look before signing, so it always says who gets paid and how much. */
+  function paintUnlockSummary() {
+    const batch = state.sendMode === "batch" ? batchFlow?.planTotals() : null;
+    const draft = state.draft;
+    q("unlockSummary").hidden = !batch && !draft;
+    q("unlockAddr").hidden = Boolean(batch);
+    q("unlockTo").textContent = batch ? batch.title : t("confirm.recipient");
+    q("unlockAmountLabel").textContent = batch ? t("batch.reviewPay") : t("confirm.amount");
+    if (batch) {
+      q("unlockAddr").replaceChildren();
+      q("unlockAmount").textContent = money(batch.payment);
+      q("unlockFee").textContent = money(batch.fee);
+      q("unlockTotal").textContent = money(batch.debit);
+      return;
+    }
+    if (!draft) return;
+    fillAddress(q("unlockAddr"), draft.destination || "");
+    q("unlockAmount").textContent = money(draft.payment);
+    q("unlockFee").textContent = money(draft.fee);
+    q("unlockTotal").textContent = money(BigInt(draft.payment) + BigInt(draft.fee));
+  }
+  function openUnlockForSend({ grace = false, error = "" } = {}) {
+    unlockWithGrace = grace;
+    q("unlockTitle").textContent = t(grace ? "unlock.confirmTitle" : "unlock.title");
+    q("unlockPwBlock").hidden = grace;
+    paintUnlockSummary();
+    note("unlockError", error);
     const remember = q("sendAuthRemember");
     if (remember) remember.checked = false;
     paintSendAuthOptions();
-    q("screen-unlock").hidden = false;
-    try { q("unlockPw").focus(); } catch { /* The test environment may have no focus. */ }
+    // Without a password, keep focus off the send button so a repeated Enter cannot confirm it.
+    openSheet("screen-unlock", grace ? "closeUnlock" : "unlockPw");
   }
-  async function requestSendAuth() {
-    if (typeof vault.sendAuthStatus === "function") {
-      try {
-        const status = await vault.sendAuthStatus();
-        if (status?.active) {
-          void signAndSend({ useGrace: true });
-          return;
-        }
-      } catch { /* Fall through to the password sheet. */ }
+  async function sendGraceActive() {
+    if (typeof vault.sendAuthStatus !== "function") return false;
+    try { return (await vault.sendAuthStatus())?.active === true; }
+    catch { return false; }
+  }
+  /** `reviewed` means a review page already showed the recipient, amount, and fee. */
+  async function requestSendAuth({ reviewed = true } = {}) {
+    if (!(await sendGraceActive())) {
+      openUnlockForSend();
+      return;
     }
-    openUnlockForSend();
+    if (reviewed) void signAndSend({ useGrace: true });
+    else openUnlockForSend({ grace: true });
   }
-  q("closeUnlock").addEventListener("click", () => { q("screen-unlock").hidden = true; });
+  q("closeUnlock").addEventListener("click", () => closeSheet("screen-unlock"));
   q("sendAuthRemember")?.addEventListener("change", () => paintSendAuthOptions());
   q("sendAuthMins")?.addEventListener("click", (event) => {
     const button = event.target.closest(".send-auth-min");
@@ -3918,7 +4038,7 @@ export function mountShell(document, {
         state.password = password;
       }
       if (batching) {
-        q("screen-unlock").hidden = true;
+        closeSheet("screen-unlock", { restoreFocus: false });
         await batchFlow.broadcast({
           password: useGrace ? "" : password,
           useGrace,
@@ -3927,7 +4047,7 @@ export function mountShell(document, {
         return;
       }
       await spendGuard.assertAvailable(state.draft.inputs);
-      q("screen-unlock").hidden = true;
+      closeSheet("screen-unlock", { restoreFocus: false });
       setSendBusy(true, "send.busy.broadcast");
       paintBroadcast({ status: "broadcasting" });
       show("screen-status");
@@ -3989,13 +4109,13 @@ export function mountShell(document, {
       const needsUnlock = Boolean(
         unpacked?.key && /unlock|password|Password|wrongPassword/i.test(unpacked.key),
       ) || /解锁|密码/.test(speak(error)) || /解锁|密码/.test(message);
-      note("unlockError", passwordUserMessage(message, "toast.sendFailed"));
+      const failText = passwordUserMessage(message, "toast.sendFailed");
       if (/^[0-9a-f]{64}$/.test(q("statusDetail").textContent) === false) {
         if (useGrace || needsUnlock || password != null) {
-          openUnlockForSend();
+          openUnlockForSend({ error: failText });
           shake(q("screen-unlock"));
         } else {
-          toast(passwordUserMessage(message, "toast.sendFailed"));
+          toast(failText);
           show("screen-confirm");
         }
       }
@@ -4012,7 +4132,13 @@ export function mountShell(document, {
   q("confirmSend").addEventListener("click", () => {
     void requestSendAuth();
   });
-  q("signBtn").addEventListener("click", () => {
+  q("signBtn").addEventListener("click", async () => {
+    if (unlockWithGrace) {
+      // The window may have run out while the sheet was open.
+      if (await sendGraceActive()) void signAndSend({ useGrace: true });
+      else openUnlockForSend();
+      return;
+    }
     const remember = q("sendAuthRemember")?.checked === true;
     void signAndSend({
       password: q("unlockPw").value,
@@ -4268,22 +4394,25 @@ export function mountShell(document, {
       q("saveIdleCustom").dataset.busy = "";
     }
   });
-  q("lockNow").addEventListener("click", () => {
+  q("lockNow").addEventListener("click", async () => {
     clearSecrets();
+    // Auto-lock keeps the password-free window. An explicit lock ends it, so the seed is wiped too.
+    if (typeof vault.clearSendAuth === "function") {
+      try { await vault.clearSendAuth(); } catch { /* Lock anyway. */ }
+    }
     vault.lock();
     setLockHint("");
     show("screen-lock");
   });
   function closeRemoveSheet() {
-    q("screen-remove").hidden = true;
+    closeSheet("screen-remove");
     q("removePw").value = "";
     note("removeError", "");
   }
   q("removeVault").addEventListener("click", () => {
     if (watchAccountSelected()) return;
     closeRemoveSheet();
-    q("screen-remove").hidden = false;
-    try { q("removePw").focus(); } catch { /* The test environment may have no focus. */ }
+    openSheet("screen-remove", "removePw");
   });
   q("closeRemove").addEventListener("click", closeRemoveSheet);
   q("cancelRemove").addEventListener("click", closeRemoveSheet);
@@ -4408,6 +4537,8 @@ export function mountShell(document, {
   }));
   q("hideBalance").addEventListener("click", () => { state.hidden = !state.hidden; paintBalance(); });
   document.addEventListener("keydown", (event) => {
+    // A field that handled Enter itself (address, amount) must not also press the primary button.
+    if (event.defaultPrevented) return;
     if (event.key !== "Enter" || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
     const target = event.target;
     if (!target || typeof target.closest !== "function") return;
@@ -4679,6 +4810,11 @@ export function mountShell(document, {
         await forgetDraft();
         return false;
       }
+      // The broadcast status page only has a public txid. These two show recipients and amounts.
+      if (draft.flow !== "status" && !vault.status.unlocked) {
+        show("screen-lock");
+        return true;
+      }
       if (draft.flow === "batch-result") {
         const restored = await batchFlow?.restoreResult?.();
         if (restored) return true;
@@ -4722,7 +4858,7 @@ export function mountShell(document, {
       await applySendDraft(draft);
       return;
     }
-    if (draft?.flow === "batch-result") {
+    if (draft?.flow === "batch-result" && vault.status.unlocked) {
       const restored = await batchFlow?.restoreResult?.();
       if (restored) return;
     }

@@ -637,9 +637,9 @@ test("send fee cards use block targets and paint selected rate while snapshot lo
     await until(() => /50 grain\/vB/.test(document.getElementById("feeSelected").textContent || ""));
     assert.ok(feeCalls >= 1);
     assert.equal(document.getElementById("fee-fast").getAttribute("aria-checked"), "true");
-    assert.match(document.getElementById("fee-fast").textContent, /1 block|1 块/);
-    assert.match(document.getElementById("fee-standard").textContent, /10/);
-    assert.match(document.getElementById("fee-slow").textContent, /25/);
+    assert.match(document.getElementById("fee-fast").textContent, /3 min|3 分钟/);
+    assert.match(document.getElementById("fee-standard").textContent, /30 min|30 分钟/);
+    assert.match(document.getElementById("fee-slow").textContent, /80 min|80 分钟/);
     assert.equal(document.querySelector(".fees").classList.contains("is-loading"), false);
     // Fees must finish even while the send-page snapshot refresh is still gated.
     assert.equal(holdSnapshot, true);
@@ -789,9 +789,9 @@ test("settings lists known receive addresses and Receive can pick one temporaril
     await until(() => document.getElementById("recvAddr").textContent.includes("rerl"));
     assert.match(document.getElementById("recvAddr").textContent, /rerl/);
     assert.equal(document.getElementById("recvTempHint").hidden, false);
-    assert.match(document.getElementById("recvTempHint").textContent, /Temporary chosen|已选用/);
-    await until(() => /Temporary address selected|已选用临时地址/.test(document.getElementById("toast").textContent));
-    assert.match(document.getElementById("toast").textContent, /Temporary address selected|已选用临时地址/);
+    assert.match(document.getElementById("recvTempHint").textContent, /address you chose|你选的地址/);
+    await until(() => /Address selected|已选用这个地址/.test(document.getElementById("toast").textContent));
+    assert.match(document.getElementById("toast").textContent, /Address selected|已选用这个地址/);
 
     document.querySelector('#bottomNav button[data-tab="screen-home"]').click();
     await until(() => document.getElementById("homeAddr").textContent === FIRST);
@@ -851,8 +851,8 @@ test("Receive stays on the first address; new address is temporary only", async 
     await until(() => document.getElementById("recvAddr").textContent.includes("rerl"));
     assert.match(document.getElementById("recvAddr").textContent, /rerl/);
     assert.equal(document.getElementById("recvTempHint").hidden, false);
-    assert.match(document.getElementById("toast").textContent, /Temporary address ready \(local\)|已显示临时地址（本地）/);
-    assert.match(document.getElementById("recvTempHint").textContent, /local cache|本地缓存/);
+    assert.match(document.getElementById("toast").textContent, /New address ready|已换成新地址/);
+    assert.match(document.getElementById("recvTempHint").textContent, /for this screen only|只在本页显示/);
     assert.equal(book.items[0].receiveIndex, 1);
 
     document.getElementById("newRecv").click();

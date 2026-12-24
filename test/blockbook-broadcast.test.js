@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { speak } from "../src/i18n.js";
 import {
   BlockbookBroadcastError,
   createBlockbookBroadcastTransport,
@@ -56,7 +57,7 @@ test("sendtx returns backend rejection details", async () => {
     (error) => error instanceof BlockbookBroadcastError
       && error.kind === "rejected"
       && error.status === 400
-      && error.message === "索引节点拒绝了这笔交易"
+      && speak(error, "zh") === "索引节点拒绝了这笔交易"
       && error.message.includes("-22") === false,
   );
 });

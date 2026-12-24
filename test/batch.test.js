@@ -23,7 +23,7 @@ import {
   taprootScript,
   validateDraft,
 } from "../src/transaction.js";
-import { speak } from "../src/i18n.js";
+import { speak, t } from "../src/i18n.js";
 
 const keys = JSON.parse(readFileSync(new URL("../src/pearl-v1.5.5.json", import.meta.url)));
 const seed = fromHex(keys.seedHex);
@@ -237,4 +237,19 @@ test("replay fingerprints expire after 90 days and ignore the address itself", (
   assert.deepEqual(paidOverlap(kept, [id], now), [id]);
   assert.deepEqual(paidOverlap(kept, [id], now + BATCH_PAID_TTL_MS + 1), []);
   assert.equal(normalizePaid([{ id: "ab".repeat(32), at: now + 120_000 }], now).length, 0);
+});
+
+test("a bad address says what is wrong with it", () => {
+  const last = receive0.at(-1);
+  const typo = `${receive0.slice(0, -1)}${last === "q" ? "p" : "q"}`;
+  const code = (address, network) => interpretBatchList(`${address}, 1`, { network }).blocking.map((issue) => issue.code);
+  assert.deepEqual(code(typo), ["addr-checksum"]);
+  assert.deepEqual(code(receive0.slice(0, -4)), ["addr-checksum"]);
+  assert.deepEqual(code(`P${receive0.slice(1)}`), ["addr-mixed"]);
+  assert.deepEqual(code(`${receive0.slice(0, -1)}b`), ["addr-chars"]);
+  assert.deepEqual(code(receive0, "Pearl testnet"), ["bad-address"]);
+  assert.deepEqual(code("hello"), ["addr-invalid"]);
+  for (const issue of ["addr-checksum", "addr-mixed", "addr-chars", "addr-invalid", "bad-address"]) {
+    for (const locale of ["en", "zh"]) assert.match(t(`batch.issue.${issue}`, { line: 7 }, locale), /7/);
+  }
 });

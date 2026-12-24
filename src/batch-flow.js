@@ -268,6 +268,18 @@ export function mountBatchFlow({
     return uncovered || paid.some((row) => row.flags?.includes("large")) || plan.replayCount > 0;
   }
 
+  /** Totals for the signing sheet. Only the lines this round actually pays are counted. */
+  function planTotals(plan = state.batchPlan) {
+    if (!plan?.parts?.length) return null;
+    const count = plan.rows.filter((row) => row.included).length;
+    const payment = plan.parts.reduce((sum, part) => sum + BigInt(part.draft.payment), 0n);
+    const fee = plan.parts.reduce((sum, part) => sum + BigInt(part.draft.fee), 0n);
+    const title = plan.parts.length === 1
+      ? t("batch.reviewCountOne", { count })
+      : t("batch.reviewCount", { count, txs: plan.parts.length });
+    return { title, payment, fee, debit: payment + fee };
+  }
+
   function showReview() {
     q("batchLargeAck").checked = false;
     q("batchReplayAck").checked = false;
@@ -685,5 +697,5 @@ export function mountBatchFlow({
     }).catch(() => {});
   }
 
-  return { paint, syncMode, ready, prepare, needsAck, showReview, broadcast, clearComposer, restoreComposer, restoreResult };
+  return { paint, syncMode, ready, prepare, needsAck, planTotals, showReview, broadcast, clearComposer, restoreComposer, restoreResult };
 }

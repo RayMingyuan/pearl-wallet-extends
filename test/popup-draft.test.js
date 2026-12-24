@@ -307,6 +307,7 @@ test("leaving a finished batch result and coming back stays on that result", asy
   const vault = {
     get status() { return { exists: true, unlocked, ready: true }; },
     async init() {},
+    async unlock() { unlocked = true; },
     async address() { return ADDRESS; },
     subscribe() { return () => {}; },
   };
@@ -335,9 +336,14 @@ test("leaving a finished batch result and coming back stays on that result", asy
   const secondDoc = freshDocument();
   const second = mount(secondDoc, { vault, storage });
   await second.ready;
-  assert.equal(secondDoc.getElementById("screen-lock").hidden, true);
+  // Recipients and amounts stay behind the password, then the same page comes back.
+  assert.equal(secondDoc.getElementById("screen-lock").hidden, false);
+  assert.equal(secondDoc.getElementById("screen-batch-result").hidden, true);
+  assert.equal(secondDoc.getElementById("batchResultList").textContent.includes("alice"), false);
+  secondDoc.getElementById("lockPw").value = PASSWORD;
+  secondDoc.getElementById("lockUnlock").click();
+  assert.equal(await until(() => secondDoc.getElementById("screen-batch-result").hidden === false), true);
   assert.equal(secondDoc.getElementById("screen-send").hidden, true);
-  assert.equal(secondDoc.getElementById("screen-batch-result").hidden, false);
   assert.match(secondDoc.getElementById("batchResultSummary").textContent, /1/);
   assert.match(secondDoc.getElementById("batchResultList").textContent, /alice/);
 
@@ -812,6 +818,59 @@ test("a locked wallet reopens the broadcast result without asking for the passwo
   assert.equal(document.getElementById("viewTx").dataset.url, `https://blockbook.pearlresearch.ai/tx/${TXID}`);
   assert.match(document.getElementById("statusState").textContent, /Sent/);
   assert.match(document.getElementById("confText").textContent, /Awaiting confirmation/);
+});
+
+test("leaving a remembered page while locked asks for the password and then opens home", async () => {
+  const drafts = draftStore({
+    v: 1, at: Date.now(), screen: "screen-status", flow: "status", status: "broadcast", txid: TXID,
+    confirmations: 0,
+  });
+  let unlocked = false;
+  const document = freshDocument();
+  const app = mount(document, {
+    vault: {
+      get status() { return { exists: true, unlocked, ready: true }; },
+      async init() {},
+      async unlock() { unlocked = true; },
+      async address() { return ADDRESS; },
+      subscribe() { return () => {}; },
+    },
+    storage: stored(drafts),
+  });
+  await app.ready;
+  assert.equal(document.getElementById("screen-status").hidden, false);
+  document.getElementById("statusHome").click();
+  assert.equal(await until(() => document.getElementById("screen-lock").hidden === false), true);
+  assert.equal(document.getElementById("screen-home").hidden, true);
+  document.getElementById("lockPw").value = PASSWORD;
+  document.getElementById("lockUnlock").click();
+  assert.equal(await until(() => document.getElementById("screen-home").hidden === false), true);
+  assert.equal(document.getElementById("screen-status").hidden, true);
+});
+
+test("a locked wallet asks for the password before showing a transaction amount", async () => {
+  const drafts = draftStore({
+    v: 1, at: Date.now(), screen: "screen-tx", flow: "tx", txid: TXID, direction: "in",
+    amount: "100000000", confirmations: 1, back: "screen-activity",
+  });
+  let unlocked = false;
+  const document = freshDocument();
+  const app = mount(document, {
+    vault: {
+      get status() { return { exists: true, unlocked, ready: true }; },
+      async init() {},
+      async unlock() { unlocked = true; },
+      async address() { return ADDRESS; },
+      subscribe() { return () => {}; },
+    },
+    storage: stored(drafts),
+  });
+  await app.ready;
+  assert.equal(document.getElementById("screen-lock").hidden, false);
+  assert.equal(document.getElementById("screen-tx").hidden, true);
+  document.getElementById("lockPw").value = PASSWORD;
+  document.getElementById("lockUnlock").click();
+  assert.equal(await until(() => document.getElementById("screen-tx").hidden === false), true);
 });
 
 test("custom indexer, recovery phrase page, and password change return without secrets", async () => {

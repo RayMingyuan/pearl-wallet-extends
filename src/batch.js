@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { formatGrains } from "./amount.js";
-import { err } from "./i18n.js";
+import { err, unpackMessage } from "./i18n.js";
 import { validatePearlAddress } from "./address.js";
 import {
   buildBatchDraft,
@@ -100,6 +100,17 @@ function blocking(line, code, vars) {
   return { line, code, vars: vars || {} };
 }
 
+const ADDRESS_ISSUES = {
+  "err.addr.checksum": "addr-checksum",
+  "err.addr.mixedCase": "addr-mixed",
+  "err.addr.badChars": "addr-chars",
+  "err.addr.hrpMismatch": "bad-address",
+};
+function addressIssue(checked) {
+  if (checked.ok) return "addr-invalid";
+  return ADDRESS_ISSUES[unpackMessage(checked.error)?.key] || "addr-invalid";
+}
+
 function amountText(raw) {
   const text = cleanAmount(raw);
   if (!text) return "";
@@ -166,8 +177,9 @@ export function interpretBatchList(text, {
     const label = clipLabel(labelSource);
     const checked = validatePearlAddress(addressRaw, network);
     if (!checked.ok || checked.witnessVersion !== 1) {
-      parsed.push({ line, sourceLines: [line], address: addressRaw.trim(), amount: amountRaw, grains: null, label, error: "bad-address", flags: [] });
-      blockingIssues.push(blocking(line, "bad-address"));
+      const issue = addressIssue(checked);
+      parsed.push({ line, sourceLines: [line], address: addressRaw.trim(), amount: amountRaw, grains: null, label, error: issue, flags: [] });
+      blockingIssues.push(blocking(line, issue));
       continue;
     }
     parsed.push({
